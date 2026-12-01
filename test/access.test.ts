@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Bridge } from '../src/bridge.ts';
 import { Codex } from '../src/codex.ts';
+import { Agent, AgentError } from '../src/agent.ts';
 import { Rpc } from '../src/rpc.ts';
 import { Store } from '../src/store.ts';
 import { Onboarding } from '../src/onboarding.ts';
@@ -369,4 +370,77 @@ test('auto-bind never takes over a channel with a saved binding or override, eve
   // A pending, never-completed setup prompt is not a binding and does not block auto-bind.
   f.store.ensureChannelSetup('T123', 'CPROMPTED');
   assert.equal(await f.autoBind.prepare('T123', 'CPROMPTED'), true);
+});
+
+/** Acknowledges turn/start immediately but leaves turn/started to the test, like Codex's notification lag. */
+class LaggingAgent extends Agent {
+  readonly name = 'Codex';
+  readonly active = new Map<string, string>();
+  readonly capabilities = { threadDiscovery: false, interactiveRequests: false };
+  inputs: string[] = [];
+  async start() {} async check() {} close() {}
+  async create() { return 'thread-lag'; }
+  async resume() {}
+  async read(thread: string) { return { id: thread, cwd: tmpdir() }; }
+  async list() { return { threads: [], more: false }; }
+  async input(_thread: string, _cwd: string, text: string) { this.inputs.push(text); }
+  async interrupt() { return false; }
+  async status() { return 'idle'; }
+  respond() {} reject() {}
+  complete() { this.emit('notification', 'turn/completed', { threadId: 'thread-lag', turn: { id: 't', status: 'completed' } }); }
+}
+function laggingBridge(t: TestContext, post: (text: string) => Promise<void> = async () => {}) {
+  const agent = new LaggingAgent();
+  const store = new Store(':memory:');
+  const outputs: string[] = [];
+  const bridge = new Bridge({ ...base, openChannels: true }, store, agent, async (_, message) => { await post(message.text); outputs.push(message.text); });
+  t.after(async () => { await bridge.stop(); store.close(); });
+  return { agent, store, outputs, bridge };
+}
+
+test('openChannels holds a member reply between turn/start acknowledgement and turn/started', async t => {
+  const { agent, store, outputs, bridge } = laggingBridge(t);
+  bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.1', text: 'operator task' });
+  bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'member reply' });
+  await until(() => outputs.includes('Queued until the current Codex turn finishes.'));
+  assert.equal(agent.active.size, 0);
+  assert.deepEqual(agent.inputs, ['operator task']);
+  assert.equal(store.inboxStatus('T123:C123:1.2'), 'pending');
+  agent.complete();
+  await until(() => agent.inputs.length === 2);
+  assert.equal(agent.inputs[1], 'member reply');
+  await until(() => store.inboxStatus('T123:C123:1.2') === 'done');
+});
+
+test('a turn completing while the queued notice is being posted still wakes the held message', async t => {
+  let open!: () => void;
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  let blocked = false;
+  const { agent, store, bridge } = laggingBridge(t, async text => {
+    if (text.startsWith('Queued')) { blocked = true; await gate; }
+  });
+  bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.1', text: 'operator task' });
+  await until(() => agent.inputs.length === 1 && store.inboxStatus('T123:C123:1.1') === 'done');
+  bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'member reply' });
+  await until(() => blocked);
+  agent.complete(); // release() runs while the held message is still scheduled
+  await sleep(20);
+  open();
+  await until(() => agent.inputs.length === 2);
+  assert.equal(agent.inputs[1], 'member reply');
+  await until(() => store.inboxStatus('T123:C123:1.2') === 'done');
+});
+
+test('a failed turn start does not hold later member replies', async t => {
+  const { agent, store, bridge } = laggingBridge(t);
+  const original = agent.input.bind(agent);
+  let fail = true;
+  agent.input = async (thread: string, cwd: string, text: string) => {
+    if (fail) { fail = false; throw new AgentError('rejected'); }
+    return original(thread, cwd, text);
+  };
+  bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.1', text: 'operator task' });
+  await until(() => store.inboxStatus('T123:C123:1.1') === 'failed');
+  bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'member reply' });
+  await until(() => agent.inputs.includes('member reply'));
 });

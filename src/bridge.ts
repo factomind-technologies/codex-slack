@@ -29,6 +29,8 @@ export class Bridge {
   private queues = new Map<string, Promise<void>>();
   /** Non-operator messages held until the active turn of their agent thread completes (openChannels only). */
   private deferred = new Map<string, Set<string>>();
+  /** Threads with a turn dispatched by this bridge; set before turn/started arrives, cleared on completion. */
+  private busy = new Set<string>();
   private scheduled = new Set<string>();
   private outputRunning = false;
   private stopped = false;
@@ -76,9 +78,12 @@ export class Bridge {
     });
     // Registered separately so scheduler-consumed notifications still release deferred messages.
     agent.on('notification', (method: string, params: Record<string, unknown>) => {
-      if (method === 'turn/completed') this.release(String(params.threadId ?? ''));
+      if (method !== 'turn/completed') return;
+      const thread = String(params.threadId ?? '');
+      this.busy.delete(thread); this.release(thread);
     });
     agent.on('disconnect', () => {
+      this.busy.clear();
       for (const thread of [...this.deferred.keys()]) this.release(thread);
       this.interactions.clear();
       for (const thread of this.running) {
@@ -183,15 +188,18 @@ export class Bridge {
     if (!this.deferred.delete(thread)) return;
     queueMicrotask(() => this.drain());
   }
+  private held(id: string): boolean { return [...this.deferred.values()].some(ids => ids.has(id)); }
   private drain(): void {
     if (this.stopped) return;
     for (const message of this.store.pending()) {
-      if (this.scheduled.has(message.id) || [...this.deferred.values()].some(ids => ids.has(message.id))) continue;
+      if (this.scheduled.has(message.id) || this.held(message.id)) continue;
       this.scheduled.add(message.id);
       const previous = this.queues.get(message.key) ?? Promise.resolve();
       const next = previous.catch(() => {}).then(() => this.dispatch(message)).finally(() => {
         this.scheduled.delete(message.id);
         if (this.queues.get(message.key) === next) this.queues.delete(message.key);
+        // A release during dispatch skipped this still-scheduled message; pick it up now.
+        if (!this.stopped && !this.held(message.id) && this.store.inboxStatus(message.id) === 'pending') queueMicrotask(() => this.drain());
       });
       this.queues.set(message.key, next);
       void next.catch(() => console.error('Failed to persist message processing state'));
@@ -227,7 +235,8 @@ export class Bridge {
         this.say(binding.key, interrupted ? 'Interruption requested.' : 'No active turn to interrupt.');
       } else {
         // A non-operator must not steer a turn whose approvals or turn-scoped grants they did not receive.
-        if (this.config.openChannels && binding.thread && !message.agentDispatch?.isolated && this.agent.active.has(binding.thread)
+        if (this.config.openChannels && binding.thread && !message.agentDispatch?.isolated
+          && (this.busy.has(binding.thread) || this.agent.active.has(binding.thread))
           && !operator(this.config, message.key.split(':')[0], message.user)) {
           this.store.mark(message.id, 'pending');
           const ids = this.deferred.get(binding.thread) ?? new Set<string>();
@@ -251,7 +260,14 @@ export class Bridge {
         if (!this.enabled(binding)) { this.store.mark(message.id, 'failed'); return; }
         const hint = !message.agentDispatch?.transient ? this.interfaceHint?.(binding.thread) : undefined;
         const prompt = hint ? `${message.text.trim() ? message.text : 'Please inspect the attached files.'}\n\n${hint}` : message.text;
-        await agent.input(binding.thread, binding.cwd, prompt, files);
+        const thread = binding.thread;
+        if (agent === this.agent) this.busy.add(thread);
+        try { await agent.input(thread, binding.cwd, prompt, files); }
+        catch (error) {
+          // No turn is known to be running: do not hold queued messages behind a failed start.
+          if (!this.agent.active.has(thread)) { this.busy.delete(thread); this.release(thread); }
+          throw error;
+        }
       }
       this.store.mark(message.id, 'done');
     } catch (error) {
