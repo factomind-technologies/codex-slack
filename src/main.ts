@@ -4,7 +4,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { App, SocketModeReceiver } from '@slack/bolt';
 import { WebClient } from '@slack/web-api';
-import { authorized, record } from './config.ts';
+import { conversational, record } from './config.ts';
+import { AutoBind } from './auto-bind.ts';
 import { botToken, discover, loadResolvedConfig } from './discovery.ts';
 import { printDirectory, setup } from './setup.ts';
 import { Rpc } from './rpc.ts';
@@ -80,6 +81,7 @@ async function main(): Promise<void> {
     await app.client.chat.postMessage({ channel, text: message.text, blocks: message.blocks,
       unfurl_links: false, unfurl_media: false, parse: 'none' });
   });
+  const autoBind = new AutoBind(config, store, channel => app.client.conversations.info({ channel }));
   const scheduleStore = new ScheduleStore(path.join(config.stateDir, 'schedules.sqlite'));
   const scheduler = new Scheduler(bridge, scheduleStore, async (channel, text) => {
     const result = await app.client.chat.postMessage({ channel, text,
@@ -126,6 +128,7 @@ Thread-replies returns bounded pages and reports actual Slack API permission lim
     const text = record(event).text;
     if (!directory.botUserId || typeof text !== 'string' || !text.includes(`<@${directory.botUserId}>`)) return;
     const team = record(body).team_id;
+    await autoBind.prepare(team, record(event).channel);
     if (!await onboarding.message(team, event)) bridge.ingest(team, github?.contextualize(event) ?? event);
   });
   app.action('tc:connect', async ({ ack, body, action, client }) => {
@@ -190,9 +193,13 @@ Thread-replies returns bounded pages and reports actual Slack API permission lim
     const team = record(payload.team).id;
     const user = record(payload.user).id;
     const channel = record(payload.channel).id;
-    if (!authorized(config, team, user, channel)) return;
+    if (!conversational(config, team, user, channel)) return;
     if (!pending || pending.binding.channel !== channel || !bridge.enabled(pending.binding)) {
       await client.chat.postEphemeral({ channel: String(channel), user: String(user), text: 'This request has expired or was already answered.' });
+      return;
+    }
+    if (!bridge.canRespond(pending, team, user, record(payload.user).team_id)) {
+      await client.chat.postEphemeral({ channel: String(channel), user: String(user), text: 'Only configured approvers can respond to this request.' });
       return;
     }
     try {
@@ -208,7 +215,7 @@ Thread-replies returns bounded pages and reports actual Slack API permission lim
   app.view('cs:answers', async ({ ack, body, view }) => {
     const pending = bridge.interactions.lookup(view.private_metadata);
     const errorBlock = pending?.questions?.[0]?.options.length ? 'q0' : 'text0';
-    if (!pending || !bridge.enabled(pending.binding) || !authorized(config, record(body.team).id, body.user.id, pending.binding.channel)) {
+    if (!pending || !bridge.canRespond(pending, record(body.team).id, body.user.id, record(body.user).team_id)) {
       await ack({ response_action: 'errors', errors: { [errorBlock]: 'This request has expired or you are not authorized.' } }); return;
     }
     try {

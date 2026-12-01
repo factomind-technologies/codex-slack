@@ -85,6 +85,11 @@ export class SlackService {
   async command(value: unknown): Promise<unknown> {
     const raw = record(value);
     const session = required(raw, 'session');
+    // The socket cannot tell an operator shell from an agent steered by a channel member (same uid,
+    // forgeable session IDs), so openChannels refuses every publishing action daemon-side.
+    if (this.bridge.config.openChannels && (raw.action === 'post-message' || raw.action === 'upload-file')) {
+      throw new InputError('Slack publication through the control socket is disabled while openChannels is enabled');
+    }
     const context = this.context(session);
     if (raw.action === 'context') return { session, ...context,
       capabilities: ['post-message', 'upload-file', 'thread-replies', 'operation'],

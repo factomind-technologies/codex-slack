@@ -3,6 +3,7 @@ import path from 'node:path';
 import { CronExpressionParser } from 'cron-parser';
 import { allowedDirectory, record, validateScheduledPermissions } from './config.ts';
 import type { Bridge } from './bridge.ts';
+import { restartAuthorized } from './restart.ts';
 import { AgentError } from './agent.ts';
 import { turnError } from './turn-error.ts';
 import { ScheduleStore, type Job, type Run } from './schedule-store.ts';
@@ -507,9 +508,14 @@ export class Scheduler {
   }
   async command(value: unknown): Promise<unknown> {
     const raw = record(value);
+    // See SlackService.command: with openChannels the socket only serves read-only scheduling actions.
+    if (this.bridge.config.openChannels && !['status', 'list', 'history', 'get'].includes(String(raw.action))) {
+      throw new Error('Schedule changes through the control socket are disabled while openChannels is enabled');
+    }
     switch (raw.action) {
       case 'status': return { scheduler: 'ready', jobs: this.db.list().length, active: this.blockingRuns().length,
-        channels: this.bridge.config.channels, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+        channels: this.bridge.config.channels, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(typeof raw.restartSession === 'string' ? { restartAllowed: restartAuthorized(this.bridge, raw.restartSession) } : {}) };
       case 'list': return this.db.list();
       case 'put': return this.put(raw.job, typeof raw.contextThread === 'string' ? raw.contextThread : undefined);
       case 'history': return this.db.history(typeof raw.id === 'string' ? raw.id : undefined);

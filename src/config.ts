@@ -27,6 +27,12 @@ export type Config = {
   scheduledSandbox?: SandboxMode;
   scheduledApprovalPolicy?: ApprovalPolicy;
   github?: GithubConfig;
+  /** When set, only these operators may resolve approvals, permission grants, and agent server requests. */
+  approverUserIds?: string[];
+  /** When true, any workspace member in a bound channel may converse; operator actions stay restricted. */
+  openChannels?: boolean;
+  /** Directory used for mentioned, workspace-internal channels that have no explicit binding. */
+  autoBindCwd?: string;
 };
 
 export function record(value: unknown): Record<string, unknown> {
@@ -80,6 +86,20 @@ export function parseConfig(value: unknown): Config {
   if (raw.codexBin !== undefined && raw.agent !== undefined) throw new Error('Use agent.command instead of codexBin when agent is configured');
   if (raw.scheduledBrowserUse !== undefined && typeof raw.scheduledBrowserUse !== 'boolean') throw new Error('scheduledBrowserUse must be boolean');
   validateScheduledPermissions(raw);
+  let approverUserIds: string[] | undefined;
+  if (raw.approverUserIds !== undefined) {
+    if (!Array.isArray(raw.approverUserIds) || !raw.approverUserIds.length || raw.approverUserIds.some(id => typeof id !== 'string' || !/^[UW][A-Z0-9]+$/.test(id))) {
+      throw new Error('approverUserIds must contain explicit Slack member IDs');
+    }
+    if (raw.approverUserIds.some(id => !(raw.allowedUserIds as string[]).includes(id as string))) throw new Error('approverUserIds must be a subset of allowedUserIds');
+    approverUserIds = [...new Set(raw.approverUserIds as string[])];
+  }
+  if (raw.openChannels !== undefined && typeof raw.openChannels !== 'boolean') throw new Error('openChannels must be boolean');
+  let autoBindCwd: string | undefined;
+  if (raw.autoBindCwd !== undefined) {
+    if (typeof raw.autoBindCwd !== 'string' || !raw.autoBindCwd.trim()) throw new Error('Invalid autoBindCwd');
+    autoBindCwd = allowedDirectory(root, raw.autoBindCwd);
+  }
   let github: GithubConfig | undefined;
   if (raw.github !== undefined) {
     if (driver !== 'codex') throw new Error('github feed requires the Codex driver for enforced read-only triage');
@@ -135,6 +155,9 @@ export function parseConfig(value: unknown): Config {
     scheduledSandbox: raw.scheduledSandbox as SandboxMode ?? 'workspace-write',
     scheduledApprovalPolicy: raw.scheduledApprovalPolicy as ApprovalPolicy ?? 'on-request',
     ...(github ? { github } : {}),
+    ...(approverUserIds ? { approverUserIds } : {}),
+    ...(raw.openChannels === true ? { openChannels: true } : {}),
+    ...(autoBindCwd ? { autoBindCwd } : {}),
   };
 }
 
@@ -153,4 +176,16 @@ export function authorized(config: Config, team: unknown, user: unknown, channel
 
 export function operator(config: Config, team: unknown, user: unknown): boolean {
   return team === config.teamId && typeof user === 'string' && config.allowedUserIds.includes(user);
+}
+
+/** Who may start or continue agent conversation. Equals authorized() unless openChannels is set. */
+export function conversational(config: Config, team: unknown, user: unknown, channel: unknown): boolean {
+  if (!config.openChannels || channel === config.github?.channel) return authorized(config, team, user, channel);
+  return team === config.teamId && typeof user === 'string' && /^[UW][A-Z0-9]+$/.test(user) && user !== 'USLACKBOT'
+    && typeof channel === 'string' && Object.hasOwn(config.channels, channel);
+}
+
+/** Who may resolve approvals and agent server requests. Equals authorized() unless approverUserIds is set. */
+export function approver(config: Config, team: unknown, user: unknown, channel: unknown): boolean {
+  return authorized(config, team, user, channel) && (!config.approverUserIds || config.approverUserIds.includes(user as string));
 }

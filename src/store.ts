@@ -209,7 +209,7 @@ export class Store {
   inboxStatus(id: string): string | undefined {
     return this.db.prepare('SELECT status FROM inbox WHERE id=?').get(id)?.status as string | undefined;
   }
-  mark(id: string, status: 'dispatching' | 'done' | 'uncertain' | 'failed'): void {
+  mark(id: string, status: 'pending' | 'dispatching' | 'done' | 'uncertain' | 'failed'): void {
     this.db.prepare('UPDATE inbox SET status=? WHERE id=?').run(status, id);
   }
   enqueue(key: string, payload: unknown, id: string = randomUUID()): void {

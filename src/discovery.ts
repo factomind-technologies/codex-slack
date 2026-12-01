@@ -70,7 +70,7 @@ export function resolveSettings(value: unknown, directory: Directory, existing?:
   if (!Array.isArray(requestedUsers) || !requestedUsers.length || requestedUsers.some(user => typeof user !== 'string' || !user.trim())) {
     throw new Error('Set users to Slack handles, for example ["@earonesty"], or run npm run setup to choose from a list.');
   }
-  const ids = requestedUsers.map((handle: string) => {
+  const resolveUsers = (requested: string[]) => requested.map((handle: string) => {
     const key = handle.replace(/^@/, '').toLowerCase();
     const pin = Object.hasOwn(pins.users, key) ? pins.users[key] : undefined;
     const matches = directory.users.filter(user => pin ? user.id === pin : user.id === handle || user.name.toLowerCase() === key);
@@ -78,6 +78,12 @@ export function resolveSettings(value: unknown, directory: Directory, existing?:
     Object.defineProperty(pins.users, key, { value: matches[0]!.id, writable: true, configurable: true, enumerable: true });
     return matches[0]!.id;
   });
+  const ids = resolveUsers(requestedUsers);
+  const requestedApprovers = raw.approvers ?? raw.approverUserIds;
+  if (requestedApprovers !== undefined && (!Array.isArray(requestedApprovers) || !requestedApprovers.length || requestedApprovers.some(user => typeof user !== 'string' || !user.trim()))) {
+    throw new Error('Set approvers to Slack handles of configured users, for example ["@earonesty"].');
+  }
+  const approverUserIds = requestedApprovers === undefined ? undefined : resolveUsers(requestedApprovers);
   const channels: Record<string, { cwd: unknown }> = {};
   for (const [name, setting] of Object.entries(record(raw.channels))) {
     const key = name.replace(/^#/, '').toLowerCase();
@@ -92,7 +98,8 @@ export function resolveSettings(value: unknown, directory: Directory, existing?:
   }
   const github = raw.github === undefined ? undefined : { ...record(raw.github),
     channel: pins.channels[String(record(raw.github).channel).replace(/^#/, '').toLowerCase()] ?? record(raw.github).channel };
-  return { config: parseConfig({ ...raw, ...(github === undefined ? {} : { github }), teamId: directory.teamId, allowedUserIds: ids, channels }), pins };
+  return { config: parseConfig({ ...raw, ...(github === undefined ? {} : { github }), teamId: directory.teamId, allowedUserIds: ids, channels,
+    ...(approverUserIds ? { approverUserIds } : {}) }), pins };
 }
 
 export function loadResolvedConfig(directory: Directory): Config {
