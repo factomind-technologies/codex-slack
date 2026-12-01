@@ -190,10 +190,6 @@ export class Store {
   owner(key: string): string | undefined {
     return this.db.prepare('SELECT user FROM inbox WHERE key=? ORDER BY rowid LIMIT 1').get(key)?.user as string | undefined;
   }
-  /** Every Slack user who has instructed this conversation, including answers to agent questions. */
-  participants(key: string): string[] {
-    return (this.db.prepare('SELECT DISTINCT user FROM inbox WHERE key=?').all(key) as { user: string }[]).map(row => row.user);
-  }
   ingest(message: Incoming): boolean {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -213,7 +209,7 @@ export class Store {
   inboxStatus(id: string): string | undefined {
     return this.db.prepare('SELECT status FROM inbox WHERE id=?').get(id)?.status as string | undefined;
   }
-  mark(id: string, status: 'dispatching' | 'done' | 'uncertain' | 'failed'): void {
+  mark(id: string, status: 'pending' | 'dispatching' | 'done' | 'uncertain' | 'failed'): void {
     this.db.prepare('UPDATE inbox SET status=? WHERE id=?').run(status, id);
   }
   enqueue(key: string, payload: unknown, id: string = randomUUID()): void {

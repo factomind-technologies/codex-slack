@@ -71,8 +71,6 @@ export class SlackService {
         : undefined;
     if (!context || !authorized(config, context.team, context.user, context.channel)) throw new InputError('No authorized Slack binding for this session');
     if (context.auditChannel && !authorized(config, context.team, context.user, context.auditChannel)) throw new InputError('No authorized Slack audit binding for this session');
-    // Publication acts as the session owner; with openChannels a non-operator instruction removes that authority.
-    if (config.openChannels && binding && !this.bridge.operatorSession(binding.key)) throw new InputError('Slack publication requires a session instructed only by configured operators');
     try { allowedDirectory(config.root, context.cwd); }
     catch { throw new InputError('Slack session directory is unavailable or outside the configured root'); }
     return context;
@@ -87,6 +85,11 @@ export class SlackService {
   async command(value: unknown): Promise<unknown> {
     const raw = record(value);
     const session = required(raw, 'session');
+    // The socket cannot tell an operator shell from an agent steered by a channel member (same uid,
+    // forgeable session IDs), so openChannels refuses every publishing action daemon-side.
+    if (this.bridge.config.openChannels && (raw.action === 'post-message' || raw.action === 'upload-file')) {
+      throw new InputError('Slack publication through the control socket is disabled while openChannels is enabled');
+    }
     const context = this.context(session);
     if (raw.action === 'context') return { session, ...context,
       capabilities: ['post-message', 'upload-file', 'thread-replies', 'operation'],

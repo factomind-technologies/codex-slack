@@ -27,6 +27,8 @@ export class Bridge {
     void pending.finally(() => { if (this.events.get(thread) === pending) this.events.delete(thread); });
   }
   private queues = new Map<string, Promise<void>>();
+  /** Non-operator messages held until the active turn of their agent thread completes (openChannels only). */
+  private deferred = new Map<string, Set<string>>();
   private scheduled = new Set<string>();
   private outputRunning = false;
   private stopped = false;
@@ -72,7 +74,12 @@ export class Bridge {
       if (this.scheduledEvents) this.event(String(request.params.threadId ?? ''), receive);
       else void receive();
     });
+    // Registered separately so scheduler-consumed notifications still release deferred messages.
+    agent.on('notification', (method: string, params: Record<string, unknown>) => {
+      if (method === 'turn/completed') this.release(String(params.threadId ?? ''));
+    });
     agent.on('disconnect', () => {
+      for (const thread of [...this.deferred.keys()]) this.release(thread);
       this.interactions.clear();
       for (const thread of this.running) {
         if (this.isolatedThreads.has(thread)) continue;
@@ -118,19 +125,14 @@ export class Bridge {
     catch { return false; }
     return true;
   }
-  /** Async questions are conversation; every agent server request (approvals, permissions, MCP, user input) needs an approver. */
-  canRespond(pending: Pending, team: unknown, user: unknown): boolean {
+  /** Async questions are conversation; every agent server request (approvals, permissions, MCP, user input) needs an approver.
+   * userTeam is the clicking user's home workspace; Slack Connect guests are excluded like on ingest. */
+  canRespond(pending: Pending, team: unknown, user: unknown, userTeam?: unknown): boolean {
     if (!this.enabled(pending.binding) || team !== pending.binding.key.split(':')[0]) return false;
+    if (userTeam !== undefined && userTeam !== team && !operator(this.config, team, user)) return false;
     return pending.asyncId && !pending.request
       ? conversational(this.config, team, user, pending.binding.channel)
       : approver(this.config, team, user, pending.binding.channel);
-  }
-  /** With openChannels, privileged session actions require a session instructed only by operators. */
-  operatorSession(key: string): boolean {
-    const team = key.split(':')[0];
-    const owner = this.store.owner(key);
-    if (!owner || !operator(this.config, team, owner)) return false;
-    return !this.config.openChannels || this.store.participants(key).every(user => operator(this.config, team, user));
   }
   async disableChannels(channels: string[]): Promise<void> {
     for (const thread of this.running) {
@@ -177,10 +179,14 @@ export class Bridge {
     if (added) this.drain();
     return added;
   }
+  private release(thread: string): void {
+    if (!this.deferred.delete(thread)) return;
+    queueMicrotask(() => this.drain());
+  }
   private drain(): void {
     if (this.stopped) return;
     for (const message of this.store.pending()) {
-      if (this.scheduled.has(message.id)) continue;
+      if (this.scheduled.has(message.id) || [...this.deferred.values()].some(ids => ids.has(message.id))) continue;
       this.scheduled.add(message.id);
       const previous = this.queues.get(message.key) ?? Promise.resolve();
       const next = previous.catch(() => {}).then(() => this.dispatch(message)).finally(() => {
@@ -220,6 +226,16 @@ export class Bridge {
         const interrupted = binding.thread && await this.agent.interrupt(binding.thread);
         this.say(binding.key, interrupted ? 'Interruption requested.' : 'No active turn to interrupt.');
       } else {
+        // A non-operator must not steer a turn whose approvals or turn-scoped grants they did not receive.
+        if (this.config.openChannels && binding.thread && !message.agentDispatch?.isolated && this.agent.active.has(binding.thread)
+          && !operator(this.config, message.key.split(':')[0], message.user)) {
+          this.store.mark(message.id, 'pending');
+          const ids = this.deferred.get(binding.thread) ?? new Set<string>();
+          ids.add(message.id); this.deferred.set(binding.thread, ids);
+          this.say(binding.key, `Queued until the current ${this.agent.name} turn finishes.`, `${message.id}:deferred`);
+          await this.flush();
+          return;
+        }
         const files = message.files?.length ? await this.prepareAttachments(message.files) : [];
         if (this.stopped || !this.enabled(binding)) { this.store.mark(message.id, 'failed'); return; }
         const agent = message.agentDispatch?.isolated ? this.isolatedAgent ?? this.agent : this.agent;

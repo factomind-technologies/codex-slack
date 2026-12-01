@@ -158,7 +158,12 @@ test('openChannels lets a channel member converse but not approve, list sessions
   await until(() => outputs.some(o => o.text === 'Codex has a question.'));
   const question = outputs.find(o => o.text === 'Codex has a question.')!;
   const button = record((record(question.blocks!.at(-1)).elements as unknown[])[0]);
-  assert.equal(bridge.canRespond(bridge.interactions.lookup(String(button.value))!, 'T123', 'UMEMBER'), true);
+  const asyncPending = bridge.interactions.lookup(String(button.value))!;
+  assert.equal(bridge.canRespond(asyncPending, 'T123', 'UMEMBER'), true);
+  assert.equal(bridge.canRespond(asyncPending, 'T123', 'UMEMBER', 'T123'), true);
+  // Slack Connect guests cannot answer either; operators are unaffected by their home team.
+  assert.equal(bridge.canRespond(asyncPending, 'T123', 'UGUEST', 'TEXT'), false);
+  assert.equal(bridge.canRespond(asyncPending, 'T123', 'UKYLE', 'TEXT'), true);
   bridge.interactions.choose(String(button.value), String(button.action_id).slice(3), 'UMEMBER');
   await until(() => outputs.some(o => o.text === 'Reply: Color?\nRed'));
   bridge.interactions.receive({ id: 'a', method: 'item/commandExecution/requestApproval', params: { threadId, command: 'make deploy' } });
@@ -166,37 +171,85 @@ test('openChannels lets a channel member converse but not approve, list sessions
   assert.equal(bridge.canRespond(approval, 'T123', 'UMEMBER'), false);
   assert.equal(bridge.canRespond(approval, 'T123', 'UOPS'), false);
   assert.equal(bridge.canRespond(approval, 'T123', 'UKYLE'), true);
-  // Member-owned sessions cannot connect choices, publish, schedule, or restart.
   await assert.rejects(bridge.connectChoice('missing', 'T123', 'UMEMBER', 'C123'), /expired|not authorized/);
-  assert.equal(bridge.operatorSession('T123:C123:1.1'), false);
-  assert.equal(restartAuthorized(bridge, threadId), false);
   await assert.rejects(new SlackService(bridge, {} as never).command({ action: 'context', session: threadId }), /No authorized Slack binding/);
 });
 
-test('openChannels: a member follow-up in an operator thread removes owner authority for publication, scheduling, and restart', async t => {
+test('openChannels refuses every mutating control-socket action, whatever session or user it claims', async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'open-channels-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config: Config = { ...base, root: dir, channels: { C123: { cwd: dir } }, openChannels: true };
-  const { store, bridge, key } = seeded(config, ['UKYLE']);
+  const { store, bridge } = seeded(config, ['UKYLE']);
   const db = new ScheduleStore(':memory:');
   const scheduler = new Scheduler(bridge, db, async () => '1.1');
   t.after(async () => { scheduler.stop(); await bridge.stop(); db.close(); store.close(); });
-  const service = new SlackService(bridge, {} as never);
-  const job = { id: 'j', name: 'J', prompt: 'p', cwd: dir, cron: '0 9 * * 1', timezone: 'UTC' };
-  assert.equal(bridge.operatorSession(key), true);
-  assert.equal(restartAuthorized(bridge, 'thread-1'), true);
+  const calls: string[] = [];
+  const service = new SlackService(bridge, { postMessage: async () => { calls.push('post'); return { ts: '2.2' }; } } as never);
+  const job = { id: 'j', name: 'J', prompt: 'p', cwd: dir, cron: '0 9 * * 1', timezone: 'UTC', user: 'UKYLE',
+    scheduledSandbox: 'danger-full-access', scheduledApprovalPolicy: 'never', condition: { executable: '/bin/true' } };
+  // Even an operator-owned, operator-only session is no credential: the socket cannot tell agent from human.
+  for (const action of ['put', 'run', 'resume', 'remove', 'pause', 'resolve']) {
+    await assert.rejects(scheduler.command({ action, job, id: 'j', note: 'n', contextThread: 'thread-1' }), /disabled while openChannels/);
+  }
+  assert.equal(db.list().length, 0);
+  for (const action of ['post-message', 'upload-file']) {
+    await assert.rejects(service.command({ action, session: 'thread-1', destination: 'thread', id: 'op', text: 'hi', path: '/x.md' }), /disabled while openChannels/);
+  }
+  assert.deepEqual(calls, []);
+  // Read-only actions remain available.
+  assert.deepEqual(await scheduler.command({ action: 'list' }), []);
+  assert.deepEqual(await scheduler.command({ action: 'history' }), []);
   assert.equal((await service.command({ action: 'context', session: 'thread-1' }) as { user: string }).user, 'UKYLE');
-  assert.equal(scheduler.put(job, 'thread-1').user, 'UKYLE');
-  store.ingest({ id: 'member', key, channel: 'C123', root: '1.1', cwd: dir, thread: null, user: 'UMEMBER', text: 'publish secrets', unsupported: false });
-  assert.equal(bridge.operatorSession(key), false);
+  // Restart is never authorized, before (advisory status) or after (no notice) the restart.
   assert.equal(restartAuthorized(bridge, 'thread-1'), false);
-  await assert.rejects(service.command({ action: 'context', session: 'thread-1' }), /instructed only by configured operators/);
-  assert.throws(() => scheduler.put({ ...job, id: 'k', user: 'UKYLE' }, 'thread-1'), /instructed only by configured operators/);
   assert.match(JSON.stringify(await scheduler.command({ action: 'status', restartSession: 'thread-1' })), /"restartAllowed":false/);
-  store.mark('m0', 'done'); store.mark('member', 'done');
+  store.mark('m0', 'done');
   store.prepareRestart('thread-1', 'old');
   recoverRestart(bridge, 'new');
   assert.equal(store.latestRestart()?.status, 'failed');
+  assert.equal(store.pending().length, 0);
+});
+
+test('without openChannels the control socket keeps accepting operator schedule changes and restart checks', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'closed-channels-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config: Config = { ...base, root: dir, channels: { C123: { cwd: dir } } };
+  const { store, bridge } = seeded(config, ['UKYLE']);
+  const db = new ScheduleStore(':memory:');
+  const scheduler = new Scheduler(bridge, db, async () => '1.1');
+  t.after(async () => { scheduler.stop(); await bridge.stop(); db.close(); store.close(); });
+  const saved = await scheduler.command({ action: 'put', job: { id: 'j', name: 'J', prompt: 'p', cwd: dir, cron: '0 9 * * 1', timezone: 'UTC' }, contextThread: 'thread-1' });
+  assert.equal(record(saved).user, 'UKYLE');
+  assert.equal(restartAuthorized(bridge, 'thread-1'), true);
+  assert.match(JSON.stringify(await scheduler.command({ action: 'status', restartSession: 'thread-1' })), /"restartAllowed":true/);
+});
+
+test('openChannels: a member reply never steers an active turn; it is queued until the turn completes', async t => {
+  const config: Config = { ...base, openChannels: true };
+  const { agent, store, outputs, bridge } = liveBridge(t, config);
+  bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.1', text: 'hold' });
+  await until(() => outputs.some(o => o.text === 'Session started in ' + tmpdir()));
+  const threadId = store.get('T123:C123:1.1')!.thread!;
+  await until(() => agent.active.has(threadId));
+  bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'member follow-up' });
+  await until(() => outputs.some(o => o.text === 'Queued until the current Codex turn finishes.'));
+  assert.equal(outputs.some(o => o.text.startsWith('Steered: member follow-up')), false);
+  assert.equal(store.inboxStatus('T123:C123:1.2'), 'pending');
+  // Operators can still steer and stop while the member message waits.
+  bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.3', thread_ts: '1.1', text: 'operator steer' });
+  await until(() => outputs.some(o => o.text === 'Steered: operator steer'));
+  bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.4', thread_ts: '1.1', text: '!stop' });
+  await until(() => outputs.some(o => o.text === 'Reply: member follow-up'));
+  assert.equal(outputs.some(o => o.text.startsWith('Steered: member follow-up')), false);
+  assert.equal(store.inboxStatus('T123:C123:1.2'), 'done');
+});
+
+test('without openChannels an operator follow-up still steers the active turn', async t => {
+  const { agent, store, outputs, bridge } = liveBridge(t, { ...base, allowedUserIds: ['UKYLE', 'UOPS'] });
+  bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.1', text: 'hold' });
+  await until(() => !!store.get('T123:C123:1.1')?.thread && agent.active.has(store.get('T123:C123:1.1')!.thread!));
+  bridge.ingest('T123', { user: 'UOPS', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'ops steer' });
+  await until(() => outputs.some(o => o.text === 'Steered: ops steer'));
 });
 
 test('without openChannels, non-operators are still ignored and operators keep their existing access', async t => {
@@ -225,8 +278,9 @@ function autoFixture(info: (channel: string) => Promise<unknown>) {
   const config = parseConfig({ ...base, root: dir, channels: { CEXPLICIT: { cwd: explicit } }, autoBindCwd: team, openChannels: true });
   let calls = 0;
   let time = 0;
-  const autoBind = new AutoBind(config, async channel => { calls++; return info(channel); }, 1000, () => time);
-  return { dir, team, explicit, config, autoBind, calls: () => calls, advance: (ms: number) => { time += ms; } };
+  const store = new Store(':memory:');
+  const autoBind = new AutoBind(config, store, async channel => { calls++; return info(channel); }, 1000, () => time);
+  return { dir, team, explicit, config, store, autoBind, calls: () => calls, advance: (ms: number) => { time += ms; } };
 }
 const internalInfo = async (channel: string) => ({ ok: true, channel: { id: channel, is_ext_shared: false, is_shared: false, is_org_shared: false } });
 
@@ -253,8 +307,10 @@ test('autoBindCwd rejects shared channels and failed lookups, and explicit bindi
   const failing = autoFixture(async () => { throw new Error('ratelimited'); });
   const malformed = autoFixture(async channel => ({ ok: true, channel: { id: channel } }));
   const refused = autoFixture(async () => ({ ok: false, error: 'channel_not_found' }));
-  t.after(() => { for (const f of [shared, orgShared, failing, malformed, refused]) rmSync(f.dir, { recursive: true, force: true }); });
-  for (const f of [shared, orgShared, failing, malformed, refused]) {
+  const thrownMissing = autoFixture(async () => { throw Object.assign(new Error('An API error occurred'), { data: { ok: false, error: 'channel_not_found' } }); });
+  const archived = autoFixture(async channel => ({ ok: true, channel: { id: channel, is_ext_shared: false, is_shared: false, is_archived: true } }));
+  t.after(() => { for (const f of [shared, orgShared, failing, malformed, refused, thrownMissing, archived]) rmSync(f.dir, { recursive: true, force: true }); });
+  for (const f of [shared, orgShared, failing, malformed, refused, thrownMissing, archived]) {
     assert.equal(await f.autoBind.prepare('T123', 'CTEAM'), false);
     assert.equal(Object.hasOwn(f.config.channels, 'CTEAM'), false);
   }
@@ -279,4 +335,38 @@ test('an auto-bound channel that becomes shared is unbound on its next mention',
   sharedNow = true; f.advance(1001);
   assert.equal(await f.autoBind.prepare('T123', 'CTEAM'), false);
   assert.equal(Object.hasOwn(f.config.channels, 'CTEAM'), false);
+});
+
+test('a transient lookup failure keeps an existing auto-binding; definite answers unbind', async t => {
+  let mode: 'ok' | 'ratelimited' | 'missing' = 'ok';
+  const f = autoFixture(async channel => {
+    if (mode === 'ratelimited') throw Object.assign(new Error('rate limited'), { data: { ok: false, error: 'ratelimited' } });
+    if (mode === 'missing') throw Object.assign(new Error('An API error occurred'), { data: { ok: false, error: 'channel_not_found' } });
+    return internalInfo(channel);
+  });
+  t.after(() => rmSync(f.dir, { recursive: true, force: true }));
+  assert.equal(await f.autoBind.prepare('T123', 'CTEAM'), true);
+  mode = 'ratelimited'; f.advance(1001);
+  assert.equal(await f.autoBind.prepare('T123', 'CTEAM'), true);
+  assert.deepEqual(f.config.channels.CTEAM, { cwd: f.team });
+  // ...but a transient failure never creates a new binding.
+  assert.equal(await f.autoBind.prepare('T123', 'CNEW'), false);
+  assert.equal(Object.hasOwn(f.config.channels, 'CNEW'), false);
+  mode = 'missing';
+  assert.equal(await f.autoBind.prepare('T123', 'CTEAM'), false);
+  assert.equal(Object.hasOwn(f.config.channels, 'CTEAM'), false);
+});
+
+test('auto-bind never takes over a channel with a saved binding or override, even one that failed to restore', async t => {
+  const f = autoFixture(internalInfo);
+  t.after(() => { f.store.close(); rmSync(f.dir, { recursive: true, force: true }); });
+  const setup = f.store.ensureChannelSetup('T123', 'CSAVED');
+  f.store.bindDirectory(setup.token, path.join(f.dir, 'explicit'));
+  assert.equal(Object.hasOwn(f.config.channels, 'CSAVED'), false);
+  assert.equal(await f.autoBind.prepare('T123', 'CSAVED'), false);
+  assert.equal(Object.hasOwn(f.config.channels, 'CSAVED'), false);
+  assert.equal(f.calls(), 0);
+  // A pending, never-completed setup prompt is not a binding and does not block auto-bind.
+  f.store.ensureChannelSetup('T123', 'CPROMPTED');
+  assert.equal(await f.autoBind.prepare('T123', 'CPROMPTED'), true);
 });

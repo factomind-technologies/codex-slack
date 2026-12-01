@@ -1,13 +1,14 @@
 import { authorized } from './config.ts';
 import type { Bridge } from './bridge.ts';
 
-/** Restart is an operator action: an enabled session owned by, and with openChannels instructed only by, operators. */
+/** Restart is an operator action. With openChannels, agent-initiated restarts are never authorized:
+ * session IDs on the control socket are not credentials. */
 export function restartAuthorized(bridge: Bridge, thread: string, user?: string): boolean {
+  if (bridge.config.openChannels) return false;
   const binding = bridge.store.byThread(thread);
   if (!binding || !bridge.enabled(binding)) return false;
   const owner = user ?? bridge.store.owner(binding.key);
-  return authorized(bridge.config, binding.key.split(':')[0], owner, binding.channel)
-    && (!bridge.config.openChannels || bridge.operatorSession(binding.key));
+  return authorized(bridge.config, binding.key.split(':')[0], owner, binding.channel);
 }
 
 /** Called only once Slack, the agent driver, and the control socket are ready. */

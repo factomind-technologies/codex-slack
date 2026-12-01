@@ -81,7 +81,7 @@ async function main(): Promise<void> {
     await app.client.chat.postMessage({ channel, text: message.text, blocks: message.blocks,
       unfurl_links: false, unfurl_media: false, parse: 'none' });
   });
-  const autoBind = new AutoBind(config, channel => app.client.conversations.info({ channel }));
+  const autoBind = new AutoBind(config, store, channel => app.client.conversations.info({ channel }));
   const scheduleStore = new ScheduleStore(path.join(config.stateDir, 'schedules.sqlite'));
   const scheduler = new Scheduler(bridge, scheduleStore, async (channel, text) => {
     const result = await app.client.chat.postMessage({ channel, text,
@@ -198,7 +198,7 @@ Thread-replies returns bounded pages and reports actual Slack API permission lim
       await client.chat.postEphemeral({ channel: String(channel), user: String(user), text: 'This request has expired or was already answered.' });
       return;
     }
-    if (!bridge.canRespond(pending, team, user)) {
+    if (!bridge.canRespond(pending, team, user, record(payload.user).team_id)) {
       await client.chat.postEphemeral({ channel: String(channel), user: String(user), text: 'Only configured approvers can respond to this request.' });
       return;
     }
@@ -215,7 +215,7 @@ Thread-replies returns bounded pages and reports actual Slack API permission lim
   app.view('cs:answers', async ({ ack, body, view }) => {
     const pending = bridge.interactions.lookup(view.private_metadata);
     const errorBlock = pending?.questions?.[0]?.options.length ? 'q0' : 'text0';
-    if (!pending || !bridge.canRespond(pending, record(body.team).id, body.user.id)) {
+    if (!pending || !bridge.canRespond(pending, record(body.team).id, body.user.id, record(body.user).team_id)) {
       await ack({ response_action: 'errors', errors: { [errorBlock]: 'This request has expired or you are not authorized.' } }); return;
     }
     try {

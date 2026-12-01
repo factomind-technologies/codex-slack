@@ -177,7 +177,6 @@ export class Scheduler {
     const cwd = allowedDirectory(config.root, required(raw, 'cwd'));
     const context = contextThread ? this.bridge.store.byThread(contextThread) : undefined;
     if (context && !this.bridge.enabled(context)) throw new Error('The source Slack thread is disabled');
-    if (context && config.openChannels && !this.bridge.operatorSession(context.key)) throw new Error('Scheduling requires a source Slack thread instructed only by configured operators');
     const sourceRun = contextThread ? this.db.byThread(contextThread) : undefined;
     const user = raw.user ?? previous?.user ?? (context ? this.bridge.store.owner(context.key) : undefined)
       ?? (sourceRun ? this.db.get(sourceRun.jobId)?.user : undefined)
@@ -509,6 +508,10 @@ export class Scheduler {
   }
   async command(value: unknown): Promise<unknown> {
     const raw = record(value);
+    // See SlackService.command: with openChannels the socket only serves read-only scheduling actions.
+    if (this.bridge.config.openChannels && !['status', 'list', 'history', 'get'].includes(String(raw.action))) {
+      throw new Error('Schedule changes through the control socket are disabled while openChannels is enabled');
+    }
     switch (raw.action) {
       case 'status': return { scheduler: 'ready', jobs: this.db.list().length, active: this.blockingRuns().length,
         channels: this.bridge.config.channels, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,

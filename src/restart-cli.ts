@@ -41,7 +41,7 @@ State directory defaults to CODEX_SLACK_STATE_DIR or ~/.local/state/codex-slack.
     const status = record(await controlRequest(path.join(stateDir, 'control.sock'), { action: 'status', restartSession: thread }));
     if (status.scheduler !== 'ready' || status.active !== 0) throw new Error('Scheduler must be ready with no active scheduled runs before restart.');
     // Older daemons omit restartAllowed; the new daemon still verifies authorization after the restart.
-    if (status.restartAllowed === false) throw new Error('Restart requires an enabled Slack session owned and instructed only by configured operators.');
+    if (status.restartAllowed === false) throw new Error('Restart requires an enabled Slack session owned by a configured operator; agent-initiated restarts are disabled while openChannels is enabled.');
     const invocation = execFileSync('systemctl', ['--user', 'show', 'codex-slack.service', '-p', 'InvocationID', '--value'],
       { encoding: 'utf8', timeout: 5_000 }).trim();
     if (!/^[a-f0-9]{32}$/.test(invocation)) throw new Error('Could not identify the running service invocation.');
