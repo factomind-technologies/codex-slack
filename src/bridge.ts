@@ -1,9 +1,9 @@
 import { AttachmentError, type Attachment, type LocalAttachment } from './attachments.ts';
 import type { Config } from './config.ts';
-import { allowedDirectory, authorized, record } from './config.ts';
+import { allowedDirectory, approver, authorized, conversational, operator, record } from './config.ts';
 import { Agent, AgentError } from './agent.ts';
 import { turnError } from './turn-error.ts';
-import { Interactions } from './interactions.ts';
+import { Interactions, type Pending } from './interactions.ts';
 import { chunks, textMessage, type Message } from './messages.ts';
 import type { ServerRequest } from './rpc.ts';
 import { Store, type AgentDispatch, type Binding, type Incoming } from './store.ts';
@@ -41,10 +41,10 @@ export class Bridge {
     }, private isolatedAgent?: Agent) {
     this.status = new ThreadStatus(setStatus);
     this.interactions = new Interactions(agent, store, (binding, text, user, id) => {
-      if (!this.enabled(binding) || !authorized(this.config, binding.key.split(':')[0], user, binding.channel)) throw new Error('Question binding is disabled or user is unauthorized.');
+      if (!this.enabled(binding) || !conversational(this.config, binding.key.split(':')[0], user, binding.channel)) throw new Error('Question binding is disabled or user is unauthorized.');
       this.store.ingest({ ...binding, id: id + ':answer', user, text, unsupported: false });
       this.drain();
-    });
+    }, (pending, user) => this.canRespond(pending, pending.binding.key.split(':')[0], user));
     agent.on('notification', (method: string, params: Record<string, unknown>) => {
       if (this.scheduledEvents) {
         this.event(String(params.threadId ?? ''), async () => {
@@ -118,6 +118,20 @@ export class Bridge {
     catch { return false; }
     return true;
   }
+  /** Async questions are conversation; every agent server request (approvals, permissions, MCP, user input) needs an approver. */
+  canRespond(pending: Pending, team: unknown, user: unknown): boolean {
+    if (!this.enabled(pending.binding) || team !== pending.binding.key.split(':')[0]) return false;
+    return pending.asyncId && !pending.request
+      ? conversational(this.config, team, user, pending.binding.channel)
+      : approver(this.config, team, user, pending.binding.channel);
+  }
+  /** With openChannels, privileged session actions require a session instructed only by operators. */
+  operatorSession(key: string): boolean {
+    const team = key.split(':')[0];
+    const owner = this.store.owner(key);
+    if (!owner || !operator(this.config, team, owner)) return false;
+    return !this.config.openChannels || this.store.participants(key).every(user => operator(this.config, team, user));
+  }
   async disableChannels(channels: string[]): Promise<void> {
     for (const thread of this.running) {
       const binding = this.store.byThread(thread);
@@ -144,7 +158,10 @@ export class Bridge {
   }
   private ingestWithDispatch(team: unknown, value: unknown, agentDispatch?: AgentDispatch): boolean {
     const event = record(value);
-    if (!authorized(this.config, team, event.user, event.channel) || event.bot_id || event.bot_profile || event.hidden) return false;
+    if (!conversational(this.config, team, event.user, event.channel) || event.bot_id || event.bot_profile || event.hidden) return false;
+    // Shared-channel guests carry their home workspace; only operators bypass this check.
+    const senderTeam = event.user_team ?? event.team;
+    if (senderTeam !== undefined && senderTeam !== team && !operator(this.config, team, event.user)) return false;
     if (event.subtype && event.subtype !== 'file_share') return false;
     if (typeof event.ts !== 'string' || !/^\d+\.\d+$/.test(event.ts)) return false;
     const channel = String(event.channel);
@@ -179,8 +196,12 @@ export class Bridge {
     this.store.mark(message.id, 'dispatching');
     const binding = this.store.get(message.key)!;
     try {
-      if (!this.enabled(binding) || !authorized(this.config, message.key.split(':')[0], message.user, binding.channel)) {
+      if (!this.enabled(binding) || !conversational(this.config, message.key.split(':')[0], message.user, binding.channel)) {
         this.store.mark(message.id, 'failed'); return;
+      }
+      const sessionCommand = !message.files?.length && /^!threads?(?:\s|$)/.test(message.text.trim());
+      if (sessionCommand && !operator(this.config, message.key.split(':')[0], message.user)) {
+        throw new ThreadCommandError('Only configured operators can list or connect saved sessions.');
       }
       if (message.unsupported) {
         throw new AttachmentError('This attachment was received by an older bridge without file metadata. Resend the message with its attachments.');

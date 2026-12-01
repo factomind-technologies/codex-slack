@@ -3,6 +3,7 @@ import path from 'node:path';
 import { CronExpressionParser } from 'cron-parser';
 import { allowedDirectory, record, validateScheduledPermissions } from './config.ts';
 import type { Bridge } from './bridge.ts';
+import { restartAuthorized } from './restart.ts';
 import { AgentError } from './agent.ts';
 import { turnError } from './turn-error.ts';
 import { ScheduleStore, type Job, type Run } from './schedule-store.ts';
@@ -176,6 +177,7 @@ export class Scheduler {
     const cwd = allowedDirectory(config.root, required(raw, 'cwd'));
     const context = contextThread ? this.bridge.store.byThread(contextThread) : undefined;
     if (context && !this.bridge.enabled(context)) throw new Error('The source Slack thread is disabled');
+    if (context && config.openChannels && !this.bridge.operatorSession(context.key)) throw new Error('Scheduling requires a source Slack thread instructed only by configured operators');
     const sourceRun = contextThread ? this.db.byThread(contextThread) : undefined;
     const user = raw.user ?? previous?.user ?? (context ? this.bridge.store.owner(context.key) : undefined)
       ?? (sourceRun ? this.db.get(sourceRun.jobId)?.user : undefined)
@@ -509,7 +511,8 @@ export class Scheduler {
     const raw = record(value);
     switch (raw.action) {
       case 'status': return { scheduler: 'ready', jobs: this.db.list().length, active: this.blockingRuns().length,
-        channels: this.bridge.config.channels, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+        channels: this.bridge.config.channels, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(typeof raw.restartSession === 'string' ? { restartAllowed: restartAuthorized(this.bridge, raw.restartSession) } : {}) };
       case 'list': return this.db.list();
       case 'put': return this.put(raw.job, typeof raw.contextThread === 'string' ? raw.contextThread : undefined);
       case 'history': return this.db.history(typeof raw.id === 'string' ? raw.id : undefined);

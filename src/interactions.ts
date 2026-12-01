@@ -7,7 +7,7 @@ import type { Binding, Store } from './store.ts';
 import { mcpFormContent, supportedMcpForm } from './mcp-elicitation.ts';
 
 type Question = { id: string; question: string; options: { label: string; description?: string }[] };
-type Pending = {
+export type Pending = {
   request?: ServerRequest; asyncId?: string; binding: Binding; turnId?: string; kind: 'approval' | 'questions';
   choices?: Record<string, unknown>; questions?: Question[];
   mcpSchema?: Record<string, unknown>;
@@ -18,7 +18,12 @@ export class Interactions {
   private pending = new Map<string, Pending>();
   private items = new Map<string, { thread: string; turn: string; item: Record<string, unknown> }>();
   constructor(private rpc: Agent, private store: Store,
-    private reply?: (binding: Binding, text: string, user: string, id: string) => void) {}
+    private reply?: (binding: Binding, text: string, user: string, id: string) => void,
+    private permit?: (pending: Pending, user: string | undefined) => boolean) {}
+  /** Slack callers always pass the clicking user; internal callers without a user remain trusted. */
+  private allowed(pending: Pending, user?: string): void {
+    if (this.permit && user !== undefined && !this.permit(pending, user)) throw new Error('User is unauthorized to respond to this request.');
+  }
   observe(thread: string, turn: string, item: Record<string, unknown>): void {
     if (item.type === 'fileChange' || item.type === 'commandExecution') this.items.set(`${thread}:${String(item.id)}`, { thread, turn, item });
   }
@@ -162,6 +167,7 @@ export class Interactions {
   choose(token: string, action: string, user?: string): void {
     const pending = this.pending.get(token);
     if (!pending) throw new Error('This request has expired or was already answered.');
+    this.allowed(pending, user);
     let result: unknown;
     if (pending.kind === 'questions' && action.startsWith('option:')) {
       const index = action.slice(7);
@@ -203,6 +209,7 @@ export class Interactions {
   answer(token: string, values: unknown, user?: string): void {
     const pending = this.pending.get(token);
     if (!pending?.questions) throw new Error('This question has expired.');
+    this.allowed(pending, user);
     const answers: Record<string, { answers: string[] }> = {};
     pending.questions.forEach((q, i) => {
       const fields = record(values);

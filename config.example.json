@@ -1,5 +1,6 @@
 {
   "users": ["@earonesty"],
+  "approvers": ["@earonesty"],
   "agent": { "driver": "codex", "command": "codex" },
   "scheduledSandbox": "workspace-write",
   "scheduledApprovalPolicy": "on-request",

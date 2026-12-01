@@ -118,6 +118,23 @@ The Codex driver retains app-server approvals, questions, saved-thread discovery
 
 You can also start with just `{"users":["@earonesty"]}` and choose directories in Slack. Invite the running bot to an unbound channel: it asks which directory to use, with a **Choose directory** button. Only configured users can open or submit the dialog; no separate admin role is needed. Enter an existing absolute path or `~/…` on the daemon's machine. The binding is saved in SQLite and survives restarts. Startup also checks already-joined channels for missed invitations. Use `!bind` if a prompt was lost. Messages sent before binding are not replayed into the selected agent.
 
+### Team access (optional)
+
+Three optional keys turn the personal bridge into a team-facing agent. With none of them set, behavior is unchanged.
+
+```json
+{
+  "users": ["@kyle", "@ops"],
+  "approvers": ["@kyle"],
+  "openChannels": true,
+  "autoBindCwd": "~/work/team-agent"
+}
+```
+
+- `approvers` (or `approverUserIds` with member IDs) must be a subset of `users`. When set, only approvers can resolve agent server requests: command/file-change approvals, permission grants, MCP elicitations, and `requestUserInput` questions. Other operators keep every other operator power. When unset, any configured user may approve, as before.
+- `openChannels: true` lets any human workspace member in a bound channel start and continue sessions and answer the agent's conversational (async) questions. Bot, hidden, edited/subtype messages and Slack Connect guests (`user_team` from another workspace) stay ignored. Binding (`!bind`), `!threads`/`!thread`/**Connect**, approvals, and the GitHub feed channel stay operator-only. Publication through the daemon Slack interface, scheduling from a Slack thread, and `codex-slack-restart` act as the session owner, so they require a session started *and* instructed only by operators; one non-operator message in a thread permanently removes that authority for the thread.
+- `autoBindCwd` must be inside `root`. A channel without an explicit or saved binding is treated as bound to it when the bot is mentioned there. The bridge first checks `conversations.info` (cached ten minutes) and refuses Slack Connect, shared, org-shared, archived, and DM/MPIM conversations, and any channel whose lookup fails or returns an unexpected shape. Explicit `channels` entries and `!bind` bindings always win. Auto-bindings live in memory: after a restart a channel re-validates on its next mention, and a channel that becomes shared is unbound on its next mention. Scheduled `channel: "auto"` routing may also pick an auto-bound channel bound to the same directory; pass an explicit channel for scheduled publications in that case.
+
 `root` is the highest allowed binding directory (default: your home directory). For example, `"root": "/home/erik"` allows that directory and its descendants. Existing folders and symlinks are resolved before checking containment; siblings and symlink escapes are rejected. This is a binding restriction, not a Codex filesystem sandbox.
 
 Multiple channels can bind the same directory. Binding a channel preserves the other channels' sessions, queued work, and bindings. Sessions remain independent but share files, so coordinate overlapping edits. Saved channel bindings override that channel's manual config entry across restarts. Channels displaced by older versions must be bound again; their previously disabled threads stay disabled, so start a new Slack thread after rebinding.
@@ -488,7 +505,7 @@ Use `--state-dir` or `CODEX_SLACK_STATE_DIR` when the daemon uses a nondefault s
 
 Commands must be the entire message. Prefix another character if you want to discuss a literal command. Questions and approvals use explicit controls; ordinary replies are always prompts. Closing an answer modal leaves the question pending; use its Cancel button to dismiss it.
 
-Only configured users in the configured workspace/channels can send instructions or answer controls. Anyone in an allowed channel can read its replies; configure Slack membership accordingly. This is a personal/operator bridge, not a multi-tenant service.
+Only configured users in the configured workspace/channels can send instructions or answer controls, unless [team access](#team-access-optional) options are set. Anyone in an allowed channel can read its replies; configure Slack membership accordingly. This is a personal/operator bridge, not a multi-tenant service.
 
 ## Agent behavior
 
