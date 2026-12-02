@@ -42,6 +42,10 @@ function seeded(config: Config, users = ['UKYLE']) {
   store.bind(key, 'thread-1');
   return { rpc, store, bridge, key };
 }
+/** Prompt text without the bridge's verified-sender first line (added under openChannels). */
+const strip = (text: string) => text.replace(/^\[Slack sender \(verified by bridge\): [^\n]*\n/, '');
+const steered = (o: { text?: string }, text: string) => typeof o.text === 'string' && o.text.startsWith('Steered: ') && strip(o.text.slice(9)) === text;
+const replied = (o: { text?: string }, text: string) => typeof o.text === 'string' && o.text.startsWith('Reply: ') && strip(o.text.slice(7)) === text;
 function approvalToken(store: Store): string {
   const payload = JSON.parse(store.deliveries().at(-1)!.payload);
   return payload.blocks.at(-1).elements[0].value;
@@ -142,9 +146,9 @@ test('openChannels lets a channel member converse but not approve, list sessions
   const config: Config = { ...base, openChannels: true, approverUserIds: ['UKYLE'] };
   const { agent, store, outputs, bridge } = liveBridge(t, config);
   assert.equal(bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.1', text: 'what does this repo do?' }), true);
-  await until(() => outputs.some(o => o.text === 'Reply: what does this repo do?'));
+  await until(() => outputs.some(o => replied(o, 'what does this repo do?')));
   assert.equal(bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'and tests?' }), true);
-  await until(() => outputs.some(o => o.text === 'Reply: and tests?'));
+  await until(() => outputs.some(o => replied(o, 'and tests?')));
   // Bots, hidden/subtype messages, unbound channels, and Slack Connect guests remain ignored.
   assert.equal(bridge.ingest('T123', { user: 'UMEMBER', bot_id: 'B1', channel: 'C123', ts: '2.1', text: 'x' }), false);
   assert.equal(bridge.ingest('T123', { user: 'UMEMBER', subtype: 'message_changed', channel: 'C123', ts: '2.2', text: 'x' }), false);
@@ -166,7 +170,7 @@ test('openChannels lets a channel member converse but not approve, list sessions
   assert.equal(bridge.canRespond(asyncPending, 'T123', 'UGUEST', 'TEXT'), false);
   assert.equal(bridge.canRespond(asyncPending, 'T123', 'UKYLE', 'TEXT'), true);
   bridge.interactions.choose(String(button.value), String(button.action_id).slice(3), 'UMEMBER');
-  await until(() => outputs.some(o => o.text === 'Reply: Color?\nRed'));
+  await until(() => outputs.some(o => replied(o, 'Color?\nRed')));
   bridge.interactions.receive({ id: 'a', method: 'item/commandExecution/requestApproval', params: { threadId, command: 'make deploy' } });
   const approval = bridge.interactions.lookup(approvalToken(store))!;
   assert.equal(bridge.canRespond(approval, 'T123', 'UMEMBER'), false);
@@ -238,9 +242,9 @@ test('openChannels: a member reply never steers an active turn; it is queued unt
   assert.equal(store.inboxStatus('T123:C123:1.2'), 'pending');
   // Operators can still steer and stop while the member message waits.
   bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.3', thread_ts: '1.1', text: 'operator steer' });
-  await until(() => outputs.some(o => o.text === 'Steered: operator steer'));
+  await until(() => outputs.some(o => steered(o, 'operator steer')));
   bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.4', thread_ts: '1.1', text: '!stop' });
-  await until(() => outputs.some(o => o.text === 'Reply: member follow-up'));
+  await until(() => outputs.some(o => replied(o, 'member follow-up')));
   assert.equal(outputs.some(o => o.text.startsWith('Steered: member follow-up')), false);
   assert.equal(store.inboxStatus('T123:C123:1.2'), 'done');
 });
@@ -250,7 +254,7 @@ test('without openChannels an operator follow-up still steers the active turn', 
   bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.1', text: 'hold' });
   await until(() => !!store.get('T123:C123:1.1')?.thread && agent.active.has(store.get('T123:C123:1.1')!.thread!));
   bridge.ingest('T123', { user: 'UOPS', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'ops steer' });
-  await until(() => outputs.some(o => o.text === 'Steered: ops steer'));
+  await until(() => outputs.some(o => steered(o, 'ops steer')));
 });
 
 test('without openChannels, non-operators are still ignored and operators keep their existing access', async t => {
@@ -299,7 +303,7 @@ test('autoBindCwd binds a mentioned internal channel, caches the lookup, and the
   assert.equal(await f.autoBind.prepare('Tother', 'COTHER'), false);
   const { outputs, bridge } = liveBridge(t, f.config);
   assert.equal(bridge.ingest('T123', { user: 'UMEMBER', channel: 'CTEAM', ts: '1.1', text: 'hello team' }), true);
-  await until(() => outputs.some(o => o.text === 'Reply: hello team'));
+  await until(() => outputs.some(o => replied(o, 'hello team')));
 });
 
 test('autoBindCwd rejects shared channels and failed lookups, and explicit bindings win', async t => {
@@ -404,11 +408,11 @@ test('openChannels holds a member reply between turn/start acknowledgement and t
   bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'member reply' });
   await until(() => outputs.includes('Queued until the current Codex turn finishes.'));
   assert.equal(agent.active.size, 0);
-  assert.deepEqual(agent.inputs, ['operator task']);
+  assert.deepEqual(agent.inputs.map(strip), ['operator task']);
   assert.equal(store.inboxStatus('T123:C123:1.2'), 'pending');
   agent.complete();
   await until(() => agent.inputs.length === 2);
-  assert.equal(agent.inputs[1], 'member reply');
+  assert.equal(strip(agent.inputs[1]!), 'member reply');
   await until(() => store.inboxStatus('T123:C123:1.2') === 'done');
 });
 
@@ -427,7 +431,7 @@ test('a turn completing while the queued notice is being posted still wakes the 
   await sleep(20);
   open();
   await until(() => agent.inputs.length === 2);
-  assert.equal(agent.inputs[1], 'member reply');
+  assert.equal(strip(agent.inputs[1]!), 'member reply');
   await until(() => store.inboxStatus('T123:C123:1.2') === 'done');
 });
 
@@ -442,5 +446,68 @@ test('a failed turn start does not hold later member replies', async t => {
   bridge.ingest('T123', { user: 'UKYLE', channel: 'C123', ts: '1.1', text: 'operator task' });
   await until(() => store.inboxStatus('T123:C123:1.1') === 'failed');
   bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.2', thread_ts: '1.1', text: 'member reply' });
-  await until(() => agent.inputs.includes('member reply'));
+  await until(() => agent.inputs.map(strip).includes('member reply'));
+});
+
+test('allowBots is validated, requires openChannels, and is absent when unset', () => {
+  assert.equal('allowBots' in parseConfig({ ...base, openChannels: true }), false);
+  assert.equal('allowBots' in parseConfig({ ...base, openChannels: true, allowBots: false }), false);
+  assert.equal(parseConfig({ ...base, openChannels: true, allowBots: true }).allowBots, true);
+  assert.deepEqual(parseConfig({ ...base, openChannels: true, allowBots: ['B1', 'UBOT'] }).allowBots, ['B1', 'UBOT']);
+  assert.throws(() => parseConfig({ ...base, allowBots: true }), /requires openChannels/);
+  assert.throws(() => parseConfig({ ...base, openChannels: true, allowBots: [] }), /allowBots/);
+  assert.throws(() => parseConfig({ ...base, openChannels: true, allowBots: ['bot'] }), /allowBots/);
+});
+
+test('allowBots: other bots converse as non-operators; own messages, guests and unlisted bots are ignored', async t => {
+  const store = new Store(':memory:');
+  const bridge = new Bridge({ ...base, openChannels: true, allowBots: true }, store, new Codex(new FakeRpc()), async () => {});
+  t.after(() => bridge.stop());
+  bridge.self = { userId: 'USELF', botId: 'BSELF' };
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', bot_profile: {}, channel: 'C123', ts: '1.1', text: '<@USELF> status?' }), true);
+  assert.equal(bridge.ingest('T123', { subtype: 'bot_message', bot_id: 'B2', channel: 'C123', ts: '1.2', text: '<@USELF> legacy' }), true);
+  assert.equal(store.pending().find(m => m.text === '<@USELF> legacy')?.user, 'B2');
+  assert.equal(bridge.ingest('T123', { user: 'USELF', bot_id: 'BSELF', channel: 'C123', ts: '1.3', text: '<@USELF> me' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UOTHER', bot_id: 'BSELF', channel: 'C123', ts: '1.4', text: '<@USELF> me' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', team: 'TGUEST', channel: 'C123', ts: '1.5', text: '<@USELF> x' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', subtype: 'message_changed', channel: 'C123', ts: '1.6', text: 'x' }), false);
+  assert.equal(approver({ ...base, openChannels: true, allowBots: true }, 'T123', 'B2', 'C123'), false);
+
+  const listed = new Bridge({ ...base, openChannels: true, allowBots: ['B1'] }, new Store(':memory:'), new Codex(new FakeRpc()), async () => {});
+  t.after(() => listed.stop());
+  assert.equal(listed.ingest('T123', { user: 'UBOT', bot_id: 'B1', channel: 'C123', ts: '2.1', text: 'ok' }), true);
+  assert.equal(listed.ingest('T123', { user: 'UBOT2', bot_id: 'B9', channel: 'C123', ts: '2.2', text: 'no' }), false);
+
+  const closed = new Bridge({ ...base, openChannels: true }, new Store(':memory:'), new Codex(new FakeRpc()), async () => {});
+  t.after(() => closed.stop());
+  assert.equal(closed.ingest('T123', { user: 'UBOT', bot_id: 'B1', channel: 'C123', ts: '3.1', text: 'x' }), false);
+});
+
+test('allowBots stops a bot ping-pong after the streak limit until a human replies', async t => {
+  const store = new Store(':memory:');
+  const bridge = new Bridge({ ...base, openChannels: true, allowBots: true }, store, new Codex(new FakeRpc()), async () => {});
+  t.after(() => bridge.stop());
+  const bot = (n: number) => bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', channel: 'C123', ts: `1.${n + 100}`, thread_ts: '1.1', text: `ping ${n}` });
+  for (let i = 0; i < Bridge.botStreakLimit; i++) assert.equal(bot(i), true);
+  assert.equal(bot(50), false);
+  assert.equal(bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.900', thread_ts: '1.1', text: 'go on' }), true);
+  assert.equal(bot(60), true);
+});
+
+test('openChannels prefixes each prompt with the bridge-verified sender and role', async t => {
+  const config: Config = { ...base, openChannels: true, approverUserIds: ['UKYLE'], allowBots: true };
+  const { outputs, bridge } = liveBridge(t, config);
+  bridge.self = { userId: 'USELF', botId: 'BSELF' };
+  const header = (text: string) => outputs.find(o => o.text.startsWith('Reply: ') && o.text.endsWith(`\n${text}`))?.text.slice(7).split('\n')[0];
+  const cases: [Record<string, unknown>, string, string][] = [
+    [{ user: 'UKYLE' }, 'a', '<@UKYLE> — approver'],
+    [{ user: 'UOPS' }, 'b', '<@UOPS> — operator'],
+    [{ user: 'UMEMBER' }, 'c', '<@UMEMBER> — member (not an operator)'],
+    [{ user: 'UBOT', bot_id: 'B1' }, 'd', '<@UBOT> — bot (another Slack app; not a person)'],
+  ];
+  for (const [i, [who, text, role]] of cases.entries()) {
+    assert.equal(bridge.ingest('T123', { ...who, channel: 'C123', ts: `${i + 1}.1`, text }), true);
+    await until(() => header(text) !== undefined);
+    assert.equal(header(text), `[Slack sender (verified by bridge): ${role}]`);
+  }
 });

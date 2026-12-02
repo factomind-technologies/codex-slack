@@ -1,6 +1,6 @@
 import { AttachmentError, type Attachment, type LocalAttachment } from './attachments.ts';
 import type { Config } from './config.ts';
-import { allowedDirectory, approver, authorized, conversational, operator, record } from './config.ts';
+import { allowedDirectory, approver, authorized, botSender, conversational, operator, record } from './config.ts';
 import { Agent, AgentError } from './agent.ts';
 import { turnError } from './turn-error.ts';
 import { Interactions, type Pending } from './interactions.ts';
@@ -31,6 +31,11 @@ export class Bridge {
   private deferred = new Map<string, Set<string>>();
   /** Threads with a turn dispatched by this bridge; set before turn/started arrives, cleared on completion. */
   private busy = new Set<string>();
+  private botStreak = new Map<string, number>();
+  private botUsers = new Set<string>();
+  static readonly botStreakLimit = 10;
+  /** This app's own bot identity; its own messages are never ingested. Set by main after auth. */
+  self: { userId?: string; botId?: string } = {};
   private scheduled = new Set<string>();
   private outputRunning = false;
   private stopped = false;
@@ -165,11 +170,13 @@ export class Bridge {
   }
   private ingestWithDispatch(team: unknown, value: unknown, agentDispatch?: AgentDispatch): boolean {
     const event = record(value);
-    if (!conversational(this.config, team, event.user, event.channel) || event.bot_id || event.bot_profile || event.hidden) return false;
+    const fromBot = Boolean(event.bot_id || event.bot_profile || event.subtype === 'bot_message');
+    const user = fromBot ? botSender(this.config, event, this.self) : event.user;
+    if (!user || !conversational(this.config, team, user, event.channel) || event.hidden) return false;
     // Shared-channel guests carry their home workspace; only operators bypass this check.
     const senderTeam = event.user_team ?? event.team;
-    if (senderTeam !== undefined && senderTeam !== team && !operator(this.config, team, event.user)) return false;
-    if (event.subtype && event.subtype !== 'file_share') return false;
+    if (senderTeam !== undefined && senderTeam !== team && (fromBot || !operator(this.config, team, user))) return false;
+    if (event.subtype && event.subtype !== 'file_share' && !(fromBot && event.subtype === 'bot_message')) return false;
     if (typeof event.ts !== 'string' || !/^\d+\.\d+$/.test(event.ts)) return false;
     const channel = String(event.channel);
     const root = typeof event.thread_ts === 'string' ? event.thread_ts : event.ts;
@@ -179,8 +186,19 @@ export class Bridge {
     const unsupported = false;
     if (!text.trim() && !files.length) return false;
     const key = `${String(team)}:${channel}:${root}`;
+    // Two agents that keep mentioning each other would loop forever; a human message resets the count.
+    if (fromBot) {
+      const count = (this.botStreak.get(key) ?? 0) + 1;
+      if (count > Bridge.botStreakLimit) {
+        if (count === Bridge.botStreakLimit + 1) console.warn(`Ignoring further bot messages in ${key} until a human replies`);
+        this.botStreak.set(key, count);
+        return false;
+      }
+      this.botStreak.set(key, count);
+      this.botUsers.add(String(user));
+    } else this.botStreak.delete(key);
     const added = this.store.ingest({ id: `${String(team)}:${channel}:${event.ts}`, key, channel, root,
-      cwd: this.config.channels[channel]!.cwd, thread: null, user: String(event.user), text, unsupported, files, agentDispatch });
+      cwd: this.config.channels[channel]!.cwd, thread: null, user: String(user), text, unsupported, files, agentDispatch });
     if (added) this.drain();
     return added;
   }
@@ -259,7 +277,8 @@ export class Bridge {
         }
         if (!this.enabled(binding)) { this.store.mark(message.id, 'failed'); return; }
         const hint = !message.agentDispatch?.transient ? this.interfaceHint?.(binding.thread) : undefined;
-        const prompt = hint ? `${message.text.trim() ? message.text : 'Please inspect the attached files.'}\n\n${hint}` : message.text;
+        const body = hint ? `${message.text.trim() ? message.text : 'Please inspect the attached files.'}\n\n${hint}` : message.text;
+        const prompt = this.config.openChannels ? `${this.senderLine(String(message.key.split(':')[0]), message.user, binding.channel)}\n${body}` : body;
         const thread = binding.thread;
         if (agent === this.agent) this.busy.add(thread);
         try { await agent.input(thread, binding.cwd, prompt, files); }
@@ -280,6 +299,13 @@ export class Bridge {
         : `Could not confirm delivery to ${this.agent.name}. This instruction may have been accepted; it was not resent. Use !status before continuing.`);
     }
     await this.flush();
+  }
+  /** With openChannels anyone may talk to the agent, so tell it who this message is from (bridge-verified, first line only). */
+  private senderLine(team: string, user: string, channel: string): string {
+    const role = this.botUsers.has(user) || user.startsWith('B') ? 'bot (another Slack app; not a person)'
+      : approver(this.config, team, user, channel) && this.config.approverUserIds ? 'approver'
+      : operator(this.config, team, user) ? 'operator' : 'member (not an operator)';
+    return `[Slack sender (verified by bridge): <@${user}> — ${role}]`;
   }
   private threadLabel(thread: { name?: string; preview?: string }): string {
     const value = thread.name || thread.preview?.split('\n')[0] || '(untitled)';

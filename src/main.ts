@@ -124,9 +124,10 @@ Thread-replies returns bounded pages and reports actual Slack API permission lim
   app.event('member_joined_channel', async ({ body, event, context }) => {
     await onboarding.joined(record(body).team_id, event, directory.botUserId ?? context.botUserId ?? '');
   });
-  app.event('message', async ({ body, event }) => {
+  app.event('message', async ({ body, event, context }) => {
     const text = record(event).text;
     if (!directory.botUserId || typeof text !== 'string' || !text.includes(`<@${directory.botUserId}>`)) return;
+    bridge.self = { userId: directory.botUserId, botId: context.botId ?? bridge.self.botId };
     const team = record(body).team_id;
     await autoBind.prepare(team, record(event).channel);
     if (!await onboarding.message(team, event)) bridge.ingest(team, github?.contextualize(event) ?? event);
