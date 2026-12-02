@@ -464,30 +464,30 @@ test('allowBots: other bots converse as non-operators; own messages, guests and 
   const bridge = new Bridge({ ...base, openChannels: true, allowBots: true }, store, new Codex(new FakeRpc()), async () => {});
   t.after(() => bridge.stop());
   bridge.self = { userId: 'USELF', botId: 'BSELF' };
-  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', bot_profile: {}, channel: 'C123', ts: '1.1', text: '<@USELF> status?' }), true);
-  assert.equal(bridge.ingest('T123', { subtype: 'bot_message', bot_id: 'B2', channel: 'C123', ts: '1.2', text: '<@USELF> legacy' }), true);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', team: 'T123', bot_profile: {}, channel: 'C123', ts: '1.1', text: '<@USELF> status?' }), true);
+  assert.equal(bridge.ingest('T123', { subtype: 'bot_message', bot_id: 'B2', team: 'T123', channel: 'C123', ts: '1.2', text: '<@USELF> legacy' }), true);
   assert.equal(store.pending().find(m => m.text === '<@USELF> legacy')?.user, 'B2');
-  assert.equal(bridge.ingest('T123', { user: 'USELF', bot_id: 'BSELF', channel: 'C123', ts: '1.3', text: '<@USELF> me' }), false);
-  assert.equal(bridge.ingest('T123', { user: 'UOTHER', bot_id: 'BSELF', channel: 'C123', ts: '1.4', text: '<@USELF> me' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'USELF', bot_id: 'BSELF', team: 'T123', channel: 'C123', ts: '1.3', text: '<@USELF> me' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UOTHER', bot_id: 'BSELF', team: 'T123', channel: 'C123', ts: '1.4', text: '<@USELF> me' }), false);
   assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', team: 'TGUEST', channel: 'C123', ts: '1.5', text: '<@USELF> x' }), false);
-  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', subtype: 'message_changed', channel: 'C123', ts: '1.6', text: 'x' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', team: 'T123', subtype: 'message_changed', channel: 'C123', ts: '1.6', text: 'x' }), false);
   assert.equal(approver({ ...base, openChannels: true, allowBots: true }, 'T123', 'B2', 'C123'), false);
 
   const listed = new Bridge({ ...base, openChannels: true, allowBots: ['B1'] }, new Store(':memory:'), new Codex(new FakeRpc()), async () => {});
   t.after(() => listed.stop());
-  assert.equal(listed.ingest('T123', { user: 'UBOT', bot_id: 'B1', channel: 'C123', ts: '2.1', text: 'ok' }), true);
-  assert.equal(listed.ingest('T123', { user: 'UBOT2', bot_id: 'B9', channel: 'C123', ts: '2.2', text: 'no' }), false);
+  assert.equal(listed.ingest('T123', { user: 'UBOT', bot_id: 'B1', team: 'T123', channel: 'C123', ts: '2.1', text: 'ok' }), true);
+  assert.equal(listed.ingest('T123', { user: 'UBOT2', bot_id: 'B9', team: 'T123', channel: 'C123', ts: '2.2', text: 'no' }), false);
 
   const closed = new Bridge({ ...base, openChannels: true }, new Store(':memory:'), new Codex(new FakeRpc()), async () => {});
   t.after(() => closed.stop());
-  assert.equal(closed.ingest('T123', { user: 'UBOT', bot_id: 'B1', channel: 'C123', ts: '3.1', text: 'x' }), false);
+  assert.equal(closed.ingest('T123', { user: 'UBOT', bot_id: 'B1', team: 'T123', channel: 'C123', ts: '3.1', text: 'x' }), false);
 });
 
 test('allowBots stops a bot ping-pong after the streak limit until a human replies', async t => {
   const store = new Store(':memory:');
   const bridge = new Bridge({ ...base, openChannels: true, allowBots: true }, store, new Codex(new FakeRpc()), async () => {});
   t.after(() => bridge.stop());
-  const bot = (n: number) => bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', channel: 'C123', ts: `1.${n + 100}`, thread_ts: '1.1', text: `ping ${n}` });
+  const bot = (n: number) => bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', team: 'T123', channel: 'C123', ts: `1.${n + 100}`, thread_ts: '1.1', text: `ping ${n}` });
   for (let i = 0; i < Bridge.botStreakLimit; i++) assert.equal(bot(i), true);
   assert.equal(bot(50), false);
   assert.equal(bridge.ingest('T123', { user: 'UMEMBER', channel: 'C123', ts: '1.900', thread_ts: '1.1', text: 'go on' }), true);
@@ -503,11 +503,28 @@ test('openChannels prefixes each prompt with the bridge-verified sender and role
     [{ user: 'UKYLE' }, 'a', '<@UKYLE> — approver'],
     [{ user: 'UOPS' }, 'b', '<@UOPS> — operator'],
     [{ user: 'UMEMBER' }, 'c', '<@UMEMBER> — member (not an operator)'],
-    [{ user: 'UBOT', bot_id: 'B1' }, 'd', '<@UBOT> — bot (another Slack app; not a person)'],
+    [{ user: 'UBOT', bot_id: 'B1', team: 'T123' }, 'd', '<@UBOT> — bot (another Slack app; not a person)'],
   ];
   for (const [i, [who, text, role]] of cases.entries()) {
     assert.equal(bridge.ingest('T123', { ...who, channel: 'C123', ts: `${i + 1}.1`, text }), true);
     await until(() => header(text) !== undefined);
     assert.equal(header(text), `[Slack sender (verified by bridge): ${role}]`);
   }
+});
+
+test('allowBots never lets a bot event act as an operator, requires a same-team signal, and rate-limits new bot threads', async t => {
+  const store = new Store(':memory:');
+  const bridge = new Bridge({ ...base, openChannels: true, allowBots: true }, store, new Codex(new FakeRpc()), async () => {});
+  t.after(() => bridge.stop());
+  // An app posting with an operator's user token.
+  assert.equal(bridge.ingest('T123', { user: 'UKYLE', bot_id: 'B1', team: 'T123', channel: 'C123', ts: '1.1', text: 'steer' }), false);
+  // Legacy integration without any team field, and one from another workspace via bot_profile.
+  assert.equal(bridge.ingest('T123', { subtype: 'bot_message', bot_id: 'B2', channel: 'C123', ts: '1.2', text: 'x' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B3', bot_profile: { team_id: 'TOTHER' }, channel: 'C123', ts: '1.3', text: 'x' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B3', bot_profile: { team_id: 'T123' }, channel: 'C123', ts: '1.4', text: 'x' }), true);
+  for (let i = 1; i < Bridge.botStartsPerHour; i++) assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B3', team: 'T123', channel: 'C123', ts: `2.${i}`, text: 'new' }), true);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B3', team: 'T123', channel: 'C123', ts: '3.1', text: 'one too many' }), false);
+  // A duplicate delivery does not consume the per-thread streak.
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B3', team: 'T123', channel: 'C123', ts: '1.5', thread_ts: '1.4', text: 'r' }), true);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B3', team: 'T123', channel: 'C123', ts: '1.5', thread_ts: '1.4', text: 'r' }), false);
 });

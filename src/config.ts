@@ -206,6 +206,8 @@ export function botSender(config: Config, event: Record<string, unknown>, self: 
   const botId = typeof event.bot_id === 'string' ? event.bot_id : undefined;
   const user = typeof event.user === 'string' ? event.user : undefined;
   if ((user && user === self.userId) || (botId && botId === self.botId)) return undefined;
+  // An app posting with a person's user token carries that person's ID; never let it act as an operator.
+  if (user && config.allowedUserIds.includes(user)) return undefined;
   if (config.allowBots !== true && !config.allowBots.some(id => id === botId || id === user)) return undefined;
   return user ?? botId;
 }

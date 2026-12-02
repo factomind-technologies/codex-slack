@@ -32,7 +32,9 @@ export class Bridge {
   /** Threads with a turn dispatched by this bridge; set before turn/started arrives, cleared on completion. */
   private busy = new Set<string>();
   private botStreak = new Map<string, number>();
-  private botUsers = new Set<string>();
+  private botMessages = new Set<string>();
+  private botStarts = new Map<string, number[]>();
+  static readonly botStartsPerHour = 20;
   static readonly botStreakLimit = 10;
   /** This app's own bot identity; its own messages are never ingested. Set by main after auth. */
   self: { userId?: string; botId?: string } = {};
@@ -175,7 +177,9 @@ export class Bridge {
     if (!user || !conversational(this.config, team, user, event.channel) || event.hidden) return false;
     // Shared-channel guests carry their home workspace; only operators bypass this check.
     const senderTeam = event.user_team ?? event.team;
-    if (senderTeam !== undefined && senderTeam !== team && (fromBot || !operator(this.config, team, user))) return false;
+    if (senderTeam !== undefined && senderTeam !== team && !operator(this.config, team, user)) return false;
+    // Bots need a positive same-workspace signal (legacy integrations may omit team fields).
+    if (fromBot && (record(event.bot_profile).team_id ?? event.team ?? event.user_team) !== team) return false;
     if (event.subtype && event.subtype !== 'file_share' && !(fromBot && event.subtype === 'bot_message')) return false;
     if (typeof event.ts !== 'string' || !/^\d+\.\d+$/.test(event.ts)) return false;
     const channel = String(event.channel);
@@ -187,18 +191,26 @@ export class Bridge {
     if (!text.trim() && !files.length) return false;
     const key = `${String(team)}:${channel}:${root}`;
     // Two agents that keep mentioning each other would loop forever; a human message resets the count.
+    // Bots are also limited in how many new threads they can start per channel per hour.
+    const id = `${String(team)}:${channel}:${event.ts}`;
     if (fromBot) {
-      const count = (this.botStreak.get(key) ?? 0) + 1;
-      if (count > Bridge.botStreakLimit) {
-        if (count === Bridge.botStreakLimit + 1) console.warn(`Ignoring further bot messages in ${key} until a human replies`);
-        this.botStreak.set(key, count);
-        return false;
+      if ((this.botStreak.get(key) ?? 0) >= Bridge.botStreakLimit) return false;
+      if (root === event.ts) {
+        const now = Date.now();
+        const starts = (this.botStarts.get(channel) ?? []).filter(at => now - at < 3_600_000);
+        if (starts.length >= Bridge.botStartsPerHour) { this.botStarts.set(channel, starts); return false; }
+        starts.push(now); this.botStarts.set(channel, starts);
       }
-      this.botStreak.set(key, count);
-      this.botUsers.add(String(user));
-    } else this.botStreak.delete(key);
-    const added = this.store.ingest({ id: `${String(team)}:${channel}:${event.ts}`, key, channel, root,
+    }
+    const added = this.store.ingest({ id, key, channel, root,
       cwd: this.config.channels[channel]!.cwd, thread: null, user: String(user), text, unsupported, files, agentDispatch });
+    if (added && fromBot) {
+      if (this.botStreak.size > 10_000) this.botStreak.clear();
+      const count = (this.botStreak.get(key) ?? 0) + 1;
+      this.botStreak.set(key, count);
+      if (count === Bridge.botStreakLimit) console.warn(`Ignoring further bot messages in ${key} until a human mentions the agent`);
+      this.botMessages.add(id);
+    } else if (added) this.botStreak.delete(key);
     if (added) this.drain();
     return added;
   }
@@ -278,7 +290,7 @@ export class Bridge {
         if (!this.enabled(binding)) { this.store.mark(message.id, 'failed'); return; }
         const hint = !message.agentDispatch?.transient ? this.interfaceHint?.(binding.thread) : undefined;
         const body = hint ? `${message.text.trim() ? message.text : 'Please inspect the attached files.'}\n\n${hint}` : message.text;
-        const prompt = this.config.openChannels ? `${this.senderLine(String(message.key.split(':')[0]), message.user, binding.channel)}\n${body}` : body;
+        const prompt = this.config.openChannels ? `${this.senderLine(String(message.key.split(':')[0]), message.user, binding.channel, this.botMessages.delete(message.id))}\n${body}` : body;
         const thread = binding.thread;
         if (agent === this.agent) this.busy.add(thread);
         try { await agent.input(thread, binding.cwd, prompt, files); }
@@ -301,8 +313,8 @@ export class Bridge {
     await this.flush();
   }
   /** With openChannels anyone may talk to the agent, so tell it who this message is from (bridge-verified, first line only). */
-  private senderLine(team: string, user: string, channel: string): string {
-    const role = this.botUsers.has(user) || user.startsWith('B') ? 'bot (another Slack app; not a person)'
+  private senderLine(team: string, user: string, channel: string, fromBot: boolean): string {
+    const role = fromBot || user.startsWith('B') ? 'bot (another Slack app; not a person)'
       : approver(this.config, team, user, channel) && this.config.approverUserIds ? 'approver'
       : operator(this.config, team, user) ? 'operator' : 'member (not an operator)';
     return `[Slack sender (verified by bridge): <@${user}> — ${role}]`;
