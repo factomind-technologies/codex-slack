@@ -1,6 +1,6 @@
 import { AttachmentError, type Attachment, type LocalAttachment } from './attachments.ts';
 import type { Config } from './config.ts';
-import { allowedDirectory, approver, authorized, botSender, conversational, operator, record } from './config.ts';
+import { allowedDirectory, approver, authorized, botSender, channelCwd, conversational, operator, record } from './config.ts';
 import { Agent, AgentError } from './agent.ts';
 import { turnError } from './turn-error.ts';
 import { Interactions, type Pending } from './interactions.ts';
@@ -132,7 +132,7 @@ export class Bridge {
   /** Drain a newly queued local follow-up without replaying crash recovery. */
   wake(): void { this.drain(); }
   enabled(binding: Binding): boolean {
-    if (this.store.disabled(binding.key) || binding.key.split(':')[0] !== this.config.teamId || !this.config.channels[binding.channel]) return false;
+    if (this.store.disabled(binding.key) || binding.key.split(':')[0] !== this.config.teamId || !channelCwd(this.config, binding.channel)) return false;
     try { allowedDirectory(this.config.root, binding.cwd); }
     catch { return false; }
     return true;
@@ -203,7 +203,7 @@ export class Bridge {
       }
     }
     const added = this.store.ingest({ id, key, channel, root,
-      cwd: this.config.channels[channel]!.cwd, thread: null, user: String(user), text, unsupported, files, agentDispatch });
+      cwd: channelCwd(this.config, channel)!, thread: null, user: String(user), text, unsupported, files, agentDispatch });
     if (added && fromBot) {
       if (this.botStreak.size > 10_000) this.botStreak.clear();
       const count = (this.botStreak.get(key) ?? 0) + 1;

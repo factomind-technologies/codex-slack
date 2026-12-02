@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -527,4 +527,25 @@ test('allowBots never lets a bot event act as an operator, requires a same-team 
   // A duplicate delivery does not consume the per-thread streak.
   assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B3', team: 'T123', channel: 'C123', ts: '1.5', thread_ts: '1.4', text: 'r' }), true);
   assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B3', team: 'T123', channel: 'C123', ts: '1.5', thread_ts: '1.4', text: 'r' }), false);
+});
+
+test('dmCwd: operators can DM the bot; members, bots and other D channels without dmCwd cannot', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'dm-cwd-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.throws(() => parseConfig({ ...base, dmCwd: '' }), /dmCwd/);
+  assert.equal('dmCwd' in parseConfig(base), false);
+  const config: Config = { ...parseConfig({ ...base, root: tmpdir(), dmCwd: dir }), openChannels: true, allowBots: true };
+  assert.equal(conversational(config, 'T123', 'UKYLE', 'D123'), true);
+  assert.equal(conversational(config, 'T123', 'UMEMBER', 'D123'), false);
+  assert.equal(approver({ ...config, approverUserIds: ['UKYLE'] }, 'T123', 'UKYLE', 'D123'), true);
+  assert.equal(conversational({ ...config, dmCwd: undefined }, 'T123', 'UKYLE', 'D123'), false);
+  const store = new Store(':memory:');
+  const bridge = new Bridge(config, store, new Codex(new FakeRpc()), async () => {});
+  t.after(() => bridge.stop());
+  assert.equal(bridge.ingest('T123', { user: 'UMEMBER', channel: 'D123', channel_type: 'im', ts: '1.1', text: 'hi' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UBOT', bot_id: 'B1', team: 'T123', channel: 'D123', ts: '1.2', text: 'hi' }), false);
+  assert.equal(bridge.ingest('T123', { user: 'UKYLE', channel: 'D123', channel_type: 'im', ts: '1.3', text: 'hi' }), true);
+  const message = store.pending().find(m => m.channel === 'D123')!;
+  assert.equal(message.cwd, realpathSync(dir));
+  assert.equal(bridge.enabled({ key: 'T123:D123:1.3', channel: 'D123', root: '1.3', cwd: realpathSync(dir), thread: null }), true);
 });

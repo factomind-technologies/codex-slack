@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { App, SocketModeReceiver } from '@slack/bolt';
 import { WebClient } from '@slack/web-api';
-import { conversational, record } from './config.ts';
+import { conversational, dmChannel, record } from './config.ts';
 import { AutoBind } from './auto-bind.ts';
 import { botToken, discover, loadResolvedConfig } from './discovery.ts';
 import { printDirectory, setup } from './setup.ts';
@@ -126,7 +126,9 @@ Thread-replies returns bounded pages and reports actual Slack API permission lim
   });
   app.event('message', async ({ body, event, context }) => {
     const text = record(event).text;
-    if (!directory.botUserId || typeof text !== 'string' || !text.includes(`<@${directory.botUserId}>`)) return;
+    // Direct messages need no @mention (operator-only, see dmCwd); channels do.
+    const direct = record(event).channel_type === 'im' && dmChannel(config, record(event).channel);
+    if (!directory.botUserId || typeof text !== 'string' || (!direct && !text.includes(`<@${directory.botUserId}>`))) return;
     bridge.self = { userId: directory.botUserId, botId: context.botId ?? bridge.self.botId };
     const team = record(body).team_id;
     await autoBind.prepare(team, record(event).channel);
