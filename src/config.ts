@@ -33,6 +33,10 @@ export type Config = {
   openChannels?: boolean;
   /** Directory used for mentioned, workspace-internal channels that have no explicit binding. */
   autoBindCwd?: string;
+  /** Accept @mentions from other Slack bots/apps (true = any bot, or a list of bot IDs `B…` / bot user IDs `U…`). Requires openChannels. */
+  allowBots?: true | string[];
+  /** Working directory for direct messages (DM channels `D…`). Only operators may DM; DMs need no @mention. */
+  dmCwd?: string;
 };
 
 export function record(value: unknown): Record<string, unknown> {
@@ -95,6 +99,18 @@ export function parseConfig(value: unknown): Config {
     approverUserIds = [...new Set(raw.approverUserIds as string[])];
   }
   if (raw.openChannels !== undefined && typeof raw.openChannels !== 'boolean') throw new Error('openChannels must be boolean');
+  let allowBots: true | string[] | undefined;
+  if (raw.allowBots !== undefined && raw.allowBots !== false) {
+    if (raw.allowBots === true) allowBots = true;
+    else if (Array.isArray(raw.allowBots) && raw.allowBots.length && raw.allowBots.every(id => typeof id === 'string' && /^[BUW][A-Z0-9]+$/.test(id))) allowBots = [...new Set(raw.allowBots as string[])];
+    else throw new Error('allowBots must be true or a list of Slack bot IDs');
+    if (raw.openChannels !== true) throw new Error('allowBots requires openChannels');
+  }
+  let dmCwd: string | undefined;
+  if (raw.dmCwd !== undefined) {
+    if (typeof raw.dmCwd !== 'string' || !raw.dmCwd.trim()) throw new Error('Invalid dmCwd');
+    dmCwd = allowedDirectory(root, raw.dmCwd);
+  }
   let autoBindCwd: string | undefined;
   if (raw.autoBindCwd !== undefined) {
     if (typeof raw.autoBindCwd !== 'string' || !raw.autoBindCwd.trim()) throw new Error('Invalid autoBindCwd');
@@ -158,6 +174,8 @@ export function parseConfig(value: unknown): Config {
     ...(approverUserIds ? { approverUserIds } : {}),
     ...(raw.openChannels === true ? { openChannels: true } : {}),
     ...(autoBindCwd ? { autoBindCwd } : {}),
+    ...(allowBots ? { allowBots } : {}),
+    ...(dmCwd ? { dmCwd } : {}),
   };
 }
 
@@ -171,7 +189,17 @@ export function allowedDirectory(root: string, folder: string): string {
 
 export function authorized(config: Config, team: unknown, user: unknown, channel: unknown): boolean {
   return operator(config, team, user)
-    && typeof channel === 'string' && Object.hasOwn(config.channels, channel);
+    && typeof channel === 'string' && (Object.hasOwn(config.channels, channel) || dmChannel(config, channel));
+}
+
+/** A direct-message channel the bridge serves (dmCwd set). DMs are operator-only, whatever openChannels says. */
+export function dmChannel(config: Config, channel: unknown): channel is string {
+  return Boolean(config.dmCwd) && typeof channel === 'string' && /^D[A-Z0-9]+$/.test(channel);
+}
+
+/** Working directory for a channel: its binding, or dmCwd for a DM. */
+export function channelCwd(config: Config, channel: string): string | undefined {
+  return config.channels[channel]?.cwd ?? (dmChannel(config, channel) ? config.dmCwd : undefined);
 }
 
 export function operator(config: Config, team: unknown, user: unknown): boolean {
@@ -180,12 +208,24 @@ export function operator(config: Config, team: unknown, user: unknown): boolean 
 
 /** Who may start or continue agent conversation. Equals authorized() unless openChannels is set. */
 export function conversational(config: Config, team: unknown, user: unknown, channel: unknown): boolean {
-  if (!config.openChannels || channel === config.github?.channel) return authorized(config, team, user, channel);
-  return team === config.teamId && typeof user === 'string' && /^[UW][A-Z0-9]+$/.test(user) && user !== 'USLACKBOT'
+  if (!config.openChannels || channel === config.github?.channel || dmChannel(config, channel)) return authorized(config, team, user, channel);
+  return team === config.teamId && typeof user === 'string' && (config.allowBots ? /^[UWB][A-Z0-9]+$/ : /^[UW][A-Z0-9]+$/).test(user) && user !== 'USLACKBOT'
     && typeof channel === 'string' && Object.hasOwn(config.channels, channel);
 }
 
 /** Who may resolve approvals and agent server requests. Equals authorized() unless approverUserIds is set. */
 export function approver(config: Config, team: unknown, user: unknown, channel: unknown): boolean {
   return authorized(config, team, user, channel) && (!config.approverUserIds || config.approverUserIds.includes(user as string));
+}
+
+/** Sender ID for a bot-authored message event, or undefined when bot messages from it are not accepted. */
+export function botSender(config: Config, event: Record<string, unknown>, self: { userId?: string; botId?: string } = {}): string | undefined {
+  if (!config.allowBots) return undefined;
+  const botId = typeof event.bot_id === 'string' ? event.bot_id : undefined;
+  const user = typeof event.user === 'string' ? event.user : undefined;
+  if ((user && user === self.userId) || (botId && botId === self.botId)) return undefined;
+  // An app posting with a person's user token carries that person's ID; never let it act as an operator.
+  if (user && config.allowedUserIds.includes(user)) return undefined;
+  if (config.allowBots !== true && !config.allowBots.some(id => id === botId || id === user)) return undefined;
+  return user ?? botId;
 }
