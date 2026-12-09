@@ -143,10 +143,13 @@ Thread-replies returns bounded pages and reports actual Slack API permission lim
       || !config.approverUserIds?.includes(String(e.user))
       || !(Bridge.approveReactions.has(reaction) || Bridge.declineReactions.has(reaction))) return;
     bridge.self = { userId: directory.botUserId, botId: context.botId ?? bridge.self.botId };
+    const team = record(body).team_id;
     try {
+      // Auto-bindings live in memory; after a restart a channel is re-validated on its next event, like a mention.
+      await autoBind.prepare(team, item.channel);
       const result = await app.client.conversations.replies({ channel: String(item.channel), ts: String(item.ts), limit: 1, inclusive: true });
       const message = record(result.messages?.find(m => m.ts === item.ts));
-      bridge.ingestReaction(record(body).team_id, event, message);
+      if (!bridge.ingestReaction(team, event, message)) console.warn('Ignored an approver reaction (no session in that thread, channel not bound, or already received)');
     } catch { console.error('Could not read the reacted Slack message'); }
   });
   app.action('tc:connect', async ({ ack, body, action, client }) => {
