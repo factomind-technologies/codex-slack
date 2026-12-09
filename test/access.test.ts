@@ -549,3 +549,40 @@ test('dmCwd: operators can DM the bot; members, bots and other D channels withou
   assert.equal(message.cwd, realpathSync(dir));
   assert.equal(bridge.enabled({ key: 'T123:D123:1.3', channel: 'D123', root: '1.3', cwd: realpathSync(dir), thread: null }), true);
 });
+
+test('an approver reaction on the app\'s own message reaches that session as a bridge-verified line', t => {
+  const config: Config = { ...base, openChannels: true, approverUserIds: ['UKYLE'] };
+  const { store, bridge } = seeded(config);
+  t.after(() => bridge.stop());
+  bridge.self = { userId: 'USELF', botId: 'BSELF' };
+  const asked = { ts: '1.5', thread_ts: '1.1', user: 'USELF', text: 'mmm 1328 PR 머지할까요?\nhttps://github.com/o/mmm/pull/1328' };
+  const react = (user: string, reaction: string, extra: Record<string, unknown> = {}) =>
+    ({ user, reaction, item_user: 'USELF', item: { type: 'message', channel: 'C123', ts: '1.5' }, ...extra });
+  const queued = () => store.pending().filter(m => m.id.includes(':reaction:'));
+  // Members, operators that are not approvers, other emoji, other authors and unknown threads are ignored.
+  assert.equal(bridge.ingestReaction('T123', react('UMEMBER', 'white_check_mark'), asked), false);
+  assert.equal(bridge.ingestReaction('T123', react('UOPS', 'white_check_mark'), asked), false);
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', 'eyes'), asked), false);
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', 'white_check_mark', { item_user: 'UOTHER' }), { ...asked, user: 'UOTHER' }), false);
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', 'white_check_mark'), { ...asked, user: 'UOTHER' }), false);
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', 'white_check_mark'), { ...asked, ts: '1.6' }), false);
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', 'white_check_mark'), { ...asked, thread_ts: '9.9' }), false);
+  assert.equal(bridge.ingestReaction('TOTHER', react('UKYLE', 'white_check_mark'), asked), false);
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', 'white_check_mark'), asked), true);
+  // Slack may redeliver the event; the same reaction is queued once. Skin tones count as the base emoji.
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', 'white_check_mark'), asked), false);
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', '+1::skin-tone-3'), asked), true);
+  const [first, second] = queued();
+  assert.equal(first!.key, 'T123:C123:1.1');
+  assert.equal(first!.user, 'UKYLE');
+  assert.equal(first!.text, '[Slack reaction (verified by bridge): <@UKYLE> reacted :white_check_mark: = approve to your message '
+    + '(channel C123, message ts 1.5, thread ts 1.1)]\n> mmm 1328 PR 머지할까요?\n> https://github.com/o/mmm/pull/1328');
+  assert.match(second!.text, /reacted :\+1: = approve/);
+  assert.equal(bridge.ingestReaction('T123', react('UKYLE', 'x'), asked), true);
+  assert.match(queued().at(-1)!.text, /reacted :x: = decline/);
+  // Without approverUserIds there is no single approver, so reactions are not approvals.
+  const open = seeded({ ...base, openChannels: true });
+  t.after(() => open.bridge.stop());
+  open.bridge.self = { userId: 'USELF' };
+  assert.equal(open.bridge.ingestReaction('T123', react('UKYLE', 'white_check_mark'), asked), false);
+});

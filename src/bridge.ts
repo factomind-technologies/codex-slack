@@ -214,6 +214,37 @@ export class Bridge {
     if (added) this.drain();
     return added;
   }
+  static readonly approveReactions = new Set(['white_check_mark', 'heavy_check_mark', 'ballot_box_with_check', '+1', 'thumbsup', 'ok']);
+  static readonly declineReactions = new Set(['x', 'no_entry_sign', 'no_entry', '-1', 'thumbsdown']);
+  /** An approver's reaction on one of this app's messages in a session thread, passed to that session as a
+   * bridge-verified line, so the agent can ask "merge PR 12?" and the approver answers with one click.
+   * `message` is the reacted message as fetched from Slack (conversations.replies by its ts). */
+  ingestReaction(team: unknown, value: unknown, message: { ts?: unknown; thread_ts?: unknown; user?: unknown; text?: unknown }): boolean {
+    const event = record(value);
+    const item = record(event.item);
+    const reaction = typeof event.reaction === 'string' ? event.reaction.split('::')[0]! : '';
+    const decision = Bridge.approveReactions.has(reaction) ? 'approve' : Bridge.declineReactions.has(reaction) ? 'decline' : undefined;
+    const user = event.user;
+    const channel = item.channel;
+    if (!decision || !this.config.approverUserIds || item.type !== 'message' || typeof channel !== 'string') return false;
+    if (!approver(this.config, team, user, channel)) return false;
+    // Only reactions on this app's own messages count (the question the agent asked).
+    if (!this.self.userId || event.item_user !== this.self.userId || message.user !== this.self.userId) return false;
+    if (typeof item.ts !== 'string' || message.ts !== item.ts || !/^\d+\.\d+$/.test(item.ts)) return false;
+    const root = typeof message.thread_ts === 'string' ? message.thread_ts : item.ts;
+    if (!/^\d+\.\d+$/.test(root)) return false;
+    const key = `${String(team)}:${channel}:${root}`;
+    const binding = this.store.get(key);
+    if (!binding?.thread || !this.enabled(binding)) return false;
+    const text = typeof message.text === 'string' ? message.text : '';
+    const quoted = (text.length > 1500 ? text.slice(0, 1497) + '...' : text).replaceAll('\n', '\n> ');
+    const line = `[Slack reaction (verified by bridge): <@${String(user)}> reacted :${reaction}: = ${decision} to your message `
+      + `(channel ${channel}, message ts ${item.ts}, thread ts ${root})]`;
+    const added = this.store.ingest({ id: `${String(team)}:${channel}:${item.ts}:reaction:${String(user)}:${reaction}`, key, channel, root,
+      cwd: binding.cwd, thread: null, user: String(user), text: `${line}\n> ${quoted}`, unsupported: false, files: [] });
+    if (added) this.drain();
+    return added;
+  }
   private release(thread: string): void {
     if (!this.deferred.delete(thread)) return;
     queueMicrotask(() => this.drain());
