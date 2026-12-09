@@ -586,3 +586,29 @@ test('an approver reaction on the app\'s own message reaches that session as a b
   open.bridge.self = { userId: 'USELF' };
   assert.equal(open.bridge.ingestReaction('T123', react('UKYLE', 'white_check_mark'), asked), false);
 });
+
+test('agentControl opts specific control-socket actions back in under openChannels; restart stays refused', async t => {
+  assert.throws(() => parseConfig({ ...base, agentControl: ['publish'] }), /requires openChannels/);
+  assert.throws(() => parseConfig({ ...base, openChannels: true, agentControl: [] }), /agentControl/);
+  assert.throws(() => parseConfig({ ...base, openChannels: true, agentControl: ['restart'] }), /agentControl/);
+  assert.deepEqual(parseConfig({ ...base, openChannels: true, agentControl: ['publish', 'publish'] }).agentControl, ['publish']);
+  assert.equal('agentControl' in parseConfig({ ...base, openChannels: true }), false);
+  const dir = mkdtempSync(path.join(tmpdir(), 'agent-control-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const refused = /disabled while openChannels/;
+  for (const agentControl of [['publish'], ['schedule']] as ('publish' | 'schedule')[][]) {
+    const config: Config = { ...base, root: dir, channels: { C123: { cwd: dir } }, openChannels: true, agentControl };
+    const { store, bridge } = seeded(config, ['UKYLE']);
+    const db = new ScheduleStore(':memory:');
+    const scheduler = new Scheduler(bridge, db, async () => '1.1');
+    const service = new SlackService(bridge, { postMessage: async () => ({ ts: '2.2' }) } as never);
+    const job = { id: 'j', name: 'J', prompt: 'p', cwd: dir, cron: '0 9 * * 1', timezone: 'UTC', user: 'UKYLE' };
+    const outcome = async (p: Promise<unknown>) => { try { await p; return 'ok'; } catch (e) { return String((e as Error).message); } };
+    const put = await outcome(scheduler.command({ action: 'put', job, contextThread: 'thread-1' }));
+    const post = await outcome(service.command({ action: 'post-message', session: 'thread-1', destination: 'thread', id: 'op', text: 'hi' }));
+    if (agentControl[0] === 'publish') { assert.match(put, refused); assert.doesNotMatch(post, refused); }
+    else { assert.doesNotMatch(put, refused); assert.match(post, refused); }
+    assert.equal(restartAuthorized(bridge, 'thread-1'), false);
+    scheduler.stop(); await bridge.stop(); db.close(); store.close();
+  }
+});

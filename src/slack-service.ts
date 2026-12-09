@@ -86,8 +86,10 @@ export class SlackService {
     const raw = record(value);
     const session = required(raw, 'session');
     // The socket cannot tell an operator shell from an agent steered by a channel member (same uid,
-    // forgeable session IDs), so openChannels refuses every publishing action daemon-side.
-    if (this.bridge.config.openChannels && (raw.action === 'post-message' || raw.action === 'upload-file')) {
+    // forgeable session IDs), so openChannels refuses every publishing action daemon-side unless the
+    // operator opted in with agentControl: ["publish"] (still limited to the session's own channel/thread).
+    if (this.bridge.config.openChannels && !this.bridge.config.agentControl?.includes('publish')
+      && (raw.action === 'post-message' || raw.action === 'upload-file')) {
       throw new InputError('Slack publication through the control socket is disabled while openChannels is enabled');
     }
     const context = this.context(session);
