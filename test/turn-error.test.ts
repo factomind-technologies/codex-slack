@@ -17,3 +17,23 @@ test('arbitrary provider text stays private and missing error has a history fall
   assert.ok(!error.summary.includes('secret-test-token'));
   assert.match(turnError({}).detail, /without an error description/);
 });
+
+test('usage limit gets a safe public diagnostic with the retry time', () => {
+  const message = 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 4:35 PM.';
+  const error = turnError({ error: { message, codexErrorInfo: 'usageLimitExceeded' } });
+  assert.match(error.summary, /^Codex usage limit reached; try again at Dec 10th, 2026 4:35 PM \(bridge host time zone: .+\)\.$/);
+  assert.ok(!error.summary.includes('chatgpt.com'));
+  assert.equal(error.detail, message);
+});
+
+test('usage limit with a relative retry time or only the error code', () => {
+  assert.equal(turnError({ error: { message: 'You have reached your usage limit. Try again later, or try again in 2 days 3 hours.' } }).summary,
+    'Codex usage limit reached; try again in 2 days 3 hours.');
+  assert.equal(turnError({ error: { message: 'quota', codex_error_info: 'usage_limit_exceeded' } }).summary, 'Codex usage limit reached.');
+  assert.equal(turnError({ error: { message: 'x', codexErrorInfo: { usageLimitExceeded: {} } } }).summary, 'Codex usage limit reached.');
+});
+
+test('usage limit retry text with unexpected characters is not copied', () => {
+  const error = turnError({ error: { message: 'You hit your usage limit; try again at <https://evil.example/token=abc>.' } });
+  assert.equal(error.summary, 'Codex usage limit reached.');
+});
