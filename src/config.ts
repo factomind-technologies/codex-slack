@@ -37,6 +37,8 @@ export type Config = {
   allowBots?: true | string[];
   /** Working directory for direct messages (DM channels `D…`). Only operators may DM; DMs need no @mention. */
   dmCwd?: string;
+  /** With openChannels, control-socket actions the agent may still use: Slack publication to its own channel, schedule changes. */
+  agentControl?: ('publish' | 'schedule')[];
 };
 
 export function record(value: unknown): Record<string, unknown> {
@@ -105,6 +107,14 @@ export function parseConfig(value: unknown): Config {
     else if (Array.isArray(raw.allowBots) && raw.allowBots.length && raw.allowBots.every(id => typeof id === 'string' && /^[BUW][A-Z0-9]+$/.test(id))) allowBots = [...new Set(raw.allowBots as string[])];
     else throw new Error('allowBots must be true or a list of Slack bot IDs');
     if (raw.openChannels !== true) throw new Error('allowBots requires openChannels');
+  }
+  let agentControl: ('publish' | 'schedule')[] | undefined;
+  if (raw.agentControl !== undefined) {
+    if (!Array.isArray(raw.agentControl) || !raw.agentControl.length || raw.agentControl.some(a => a !== 'publish' && a !== 'schedule')) {
+      throw new Error('agentControl must be a non-empty list of "publish" and/or "schedule"');
+    }
+    if (raw.openChannels !== true) throw new Error('agentControl requires openChannels (without it every control action is already allowed)');
+    agentControl = [...new Set(raw.agentControl as ('publish' | 'schedule')[])];
   }
   let dmCwd: string | undefined;
   if (raw.dmCwd !== undefined) {
@@ -176,6 +186,7 @@ export function parseConfig(value: unknown): Config {
     ...(autoBindCwd ? { autoBindCwd } : {}),
     ...(allowBots ? { allowBots } : {}),
     ...(dmCwd ? { dmCwd } : {}),
+    ...(agentControl ? { agentControl } : {}),
   };
 }
 

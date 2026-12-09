@@ -509,7 +509,9 @@ export class Scheduler {
   async command(value: unknown): Promise<unknown> {
     const raw = record(value);
     // See SlackService.command: with openChannels the socket only serves read-only scheduling actions.
-    if (this.bridge.config.openChannels && !['status', 'list', 'history', 'get'].includes(String(raw.action))) {
+    // agentControl: ["schedule"] is the operator's explicit opt-in to agent-managed schedules.
+    if (this.bridge.config.openChannels && !this.bridge.config.agentControl?.includes('schedule')
+      && !['status', 'list', 'history', 'get'].includes(String(raw.action))) {
       throw new Error('Schedule changes through the control socket are disabled while openChannels is enabled');
     }
     switch (raw.action) {
