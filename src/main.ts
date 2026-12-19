@@ -1,3 +1,4 @@
+import { guardSocketEvents } from './socket-events.ts';
 import { Attachments } from './attachments.ts';
 import { mkdirSync, chmodSync } from 'node:fs';
 import path from 'node:path';
@@ -68,6 +69,7 @@ async function main(): Promise<void> {
       timeout: 10_000,
     } },
   });
+  guardSocketEvents(receiver.client);
   const app = new App({ token, receiver, socketMode: true,
     clientOptions: { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 } });
   const attachments = new Attachments(path.join(config.stateDir, 'attachments'), token, id => app.client.files.info({ file: id }));
