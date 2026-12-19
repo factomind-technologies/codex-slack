@@ -37,3 +37,12 @@ test('usage limit retry text with unexpected characters is not copied', () => {
   const error = turnError({ error: { message: 'You hit your usage limit; try again at <https://evil.example/token=abc>.' } });
   assert.equal(error.summary, 'Codex usage limit reached.');
 });
+
+test('safety-system block tells the user to start a new thread', () => {
+  const message = 'This request was blocked by our safety systems. Reason: Potentially unintended activity.';
+  const expected = /^OpenAI safety systems blocked this request\..*start a new Slack thread\.$/;
+  assert.match(turnError({ error: { message, codexErrorInfo: 'misalignmentPolicyViolation' } }).summary, expected);
+  assert.match(turnError({ error: { message: 'x', codex_error_info: 'misalignment_policy_violation' } }).summary, expected);
+  assert.match(turnError({ error: { message } }).summary, expected);
+  assert.ok(!turnError({ error: { message } }).summary.includes('Potentially'));
+});
