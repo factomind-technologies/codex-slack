@@ -612,3 +612,23 @@ test('agentControl opts specific control-socket actions back in under openChanne
     scheduler.stop(); await bridge.stop(); db.close(); store.close();
   }
 });
+
+test('receipt targets each accepted message once even when Slack fails', async () => {
+  const { bridge, store } = seeded(base);
+  await bridge.stop();
+  const receipts: unknown[] = [];
+  bridge.addReceipt = async args => {
+    receipts.push(args);
+    throw { data: { error: 'missing_scope' } };
+  };
+  const event = { channel: 'C123', user: 'UKYLE', ts: '2.1', text: 'hello' };
+  assert.equal(bridge.ingest('T123', { ...event, user: 'UGUEST' }), false);
+  assert.equal(bridge.ingest('T123', event), true);
+  assert.equal(bridge.ingest('T123', event), false);
+  assert.equal(bridge.ingest('T123', { ...event, ts: '2.2', thread_ts: '2.1' }), true);
+  assert.deepEqual(receipts, [
+    { channel: 'C123', timestamp: '2.1', name: 'eyes' },
+    { channel: 'C123', timestamp: '2.2', name: 'eyes' },
+  ]);
+  store.close();
+});

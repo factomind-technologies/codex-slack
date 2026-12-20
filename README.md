@@ -6,6 +6,7 @@ A small, self-hosted Slack bridge to native coding-agent sessions. Codex is the 
 - **Slack thread = agent session.** A top-level message creates a session. Replies continue it, or steer its active turn.
 - Completed assistant messages appear in the same Slack thread.
 - Approvals have buttons. Codex questions offer clickable choices and answer forms. `!stop` interrupts a turn; `!status` shows the session and latest answer. `!threads` discovers saved project threads and `!thread` connects one to Slack.
+- The bridge requests 👀 on each accepted Slack message before dispatch. Existing apps need the `reactions:write` bot scope and reinstallation if that scope is missing. Reaction failures do not block replies.
 - Slack shows “Codex is working…” during a turn, including between progress replies. The indicator refreshes every minute and clears on completion, interruption, disconnect, or shutdown. It uses the existing `chat:write` scope; no app reinstall is needed. Status API failures are logged without blocking replies.
 
 No routing model, terminal scraping, private SDK imports, or edits to Codex's session files. The bridge uses [Codex's public app-server protocol](https://developers.openai.com/codex/app-server), Slack Bolt, and Node's built-in SQLite. Codex manages its own history, model, skills, instructions, permissions, and memories.
@@ -43,7 +44,7 @@ In Slack's **Create New App → From a manifest** flow, choose your workspace an
 {
   "display_information": { "name": "Codex Slack", "description": "Direct access to local Codex sessions", "background_color": "#202123" },
   "features": { "bot_user": { "display_name": "Codex", "always_online": false } },
-  "oauth_config": { "scopes": { "bot": ["files:read", "files:write", "channels:history", "channels:join", "channels:read", "chat:write", "groups:history", "groups:read", "users:read"] } },
+  "oauth_config": { "scopes": { "bot": ["files:read", "files:write", "channels:history", "channels:join", "channels:read", "chat:write", "reactions:write", "groups:history", "groups:read", "users:read"] } },
   "settings": {
     "event_subscriptions": { "bot_events": ["message.channels", "message.groups", "member_joined_channel"] },
     "interactivity": { "is_enabled": true },
