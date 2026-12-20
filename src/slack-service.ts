@@ -1,4 +1,4 @@
-import { internalChannel, researchLink } from './research-link.ts';
+import { canReadLink, researchLink } from './research-link.ts';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath, stat as fileStat } from 'node:fs/promises';
@@ -13,6 +13,7 @@ export type SlackClient = {
   postMessage(args: Message & { channel: string; thread_ts?: string; unfurl_links: false; unfurl_media: false; parse: 'none' }): Promise<{ channel?: string; ts?: string }>;
   getUploadURL(args: { filename: string; length: number }): Promise<{ file_id?: string; upload_url?: string }>;
   completeUpload(args: FilesCompleteUploadExternalArguments): Promise<{ files?: { id?: string }[] }>;
+  members?(channel: string, cursor?: string): Promise<unknown>;
   info?(channel: string): Promise<unknown>;
   replies(args: { channel: string; ts: string; limit: number; cursor?: string }): Promise<{ messages?: unknown[]; has_more?: boolean; response_metadata?: { next_cursor?: string } }>;
 };
@@ -118,8 +119,8 @@ export class SlackService {
         channel = target.channel;
         ts = target.ts;
         try {
-          for (const id of [threadChannel, channel]) {
-            if (!internalChannel(await this.client.info(id), id)) throw new InputError('Research channel verification failed');
+          if (!await canReadLink(this.client.info, this.client.members, threadChannel, channel, target.sender)) {
+            throw new InputError('Research channel verification failed: check workspace, membership and audience');
           }
           this.context(session);
         } catch (error) { throw new InputError(slackError(error)); }

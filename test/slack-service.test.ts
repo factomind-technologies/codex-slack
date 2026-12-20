@@ -197,9 +197,9 @@ test('scheduled uploads and operation inspection use the pinned publication or a
 });
 
 const link = 'https://kylesagenthome.slack.com/archives/C0CTZT7MAHZ/p1797759326389389';
-function linked(t: TestContext, text = '<' + link + '|' + link + '>', sender = 'U0CV2PP6HCG') {
+function linked(t: TestContext, text = '<' + link + '|' + link + '>', sender = 'U0CV2PP6HCG', channel = 'C0CV2SE6TTJ') {
   const f = fixture(t);
-  const team = 'T0CUN9U5L0Y', channel = 'C0CV2SE6TTJ', root = '1797760823.471149';
+  const team = 'T0CUN9U5L0Y', root = '1797760823.471149';
   const key = [team, channel, root].join(':');
   const user = 'U0CV2PP6HCG';
   Object.assign(f.config, { teamId: team, allowedUserIds: [user], approverUserIds: [user], openChannels: true });
@@ -242,8 +242,8 @@ test('reject display labels, member links, and missing approval without fetching
 test('verify both channels on each page, surface scope errors, and reject unrelated replies', async t => {
   const f = linked(t);
   const info = f.client.info!;
-  for (const change of [{ is_shared: true }, { context_team_id: 'TOTHER' }, { is_archived: true },
-    { is_ext_shared: undefined }, { is_member: false }, { is_private: true }, { name: 'other' }]) {
+  for (const change of [{ is_shared: true }, { context_team_id: 'TOTHER' }, { is_org_shared: true },
+    { is_ext_shared: undefined }, { is_member: false }, { is_private: true }, { is_channel: false }]) {
     f.client.info = async id => ({ ok: true, channel: { ...record(record(await info(id)).channel), ...change } });
     await assert.rejects(f.read({ cursor: 'page2' }), /verification failed/);
   }
@@ -271,4 +271,52 @@ test('reply links use the supplied parent and cannot be reused in a different ma
     user: 'U0CV2PP6HCG', text: 'another request', unsupported: false });
   f.store.bind(key, 'other');
   await assert.rejects(f.read({ session: 'other', permalink }), /not authorized/);
+});
+
+test('arbitrary research channels and Slack app URLs work without project registration', async t => {
+  const permalink = 'https://app.slack.com/archives/T0CUN9U5L0Y/COTHER/p1797759326389389?cid=COTHER&thread_ts=1797759300.000001';
+  const f = linked(t, permalink, 'U0CV2PP6HCG', 'CNEW');
+  const page = record(await f.read({ permalink }));
+  assert.equal(page.channel, 'COTHER');
+  assert.equal(page.root, '1797759300.000001');
+  assert.equal(f.service.context('management').channel, 'CNEW');
+  for (const bad of [permalink.replace('COTHER&', 'CWRONG&'), permalink.replace('T0CUN9U5L0Y', 'TOTHER'),
+    permalink + '&thread_ts=1797759300.000002', permalink.replace('app.slack.com', 'app.slack.com.example.org')]) {
+    await assert.rejects(linked(t, bad).read({ permalink: bad }), /not authorized/);
+  }
+});
+
+test('private reads verify every audience page and refuse wider audiences or missing membership', async t => {
+  const permalink = link.replace('C0CTZT7MAHZ', 'GPRIVATE');
+  const f = linked(t, permalink);
+  const info = f.client.info!;
+  let wider = false;
+  let publicDestination = false;
+  f.client.info = async id => ({ ok: true, channel: { ...record(record(await info(id)).channel),
+    is_private: id === 'GPRIVATE' || !publicDestination } });
+  f.client.members = async (id, cursor) => ({ ok: true,
+    members: cursor ? [wider && id !== 'GPRIVATE' ? 'UOUTSIDE' : 'UINSIDE'] : ['U0CV2PP6HCG'],
+    response_metadata: { next_cursor: cursor ? '' : 'more' } });
+  assert.equal(record(await f.read({ permalink })).channel, 'GPRIVATE');
+  wider = true;
+  await assert.rejects(f.read({ permalink, cursor: 'second' }), /verification failed/);
+  publicDestination = true;
+  await assert.rejects(f.read({ permalink }), /verification failed/);
+  publicDestination = false;
+  f.client.members = async () => ({ ok: true, members: ['U0CV2PP6HCG'], response_metadata: { next_cursor: 'repeat' } });
+  await assert.rejects(f.read({ permalink }), /verification failed/);
+  f.client.members = async () => ({ ok: true, members: ['UOTHER'], response_metadata: { next_cursor: '' } });
+  await assert.rejects(f.read({ permalink }), /verification failed/);
+  assert.equal(f.calls.length, 1);
+});
+
+test('same-channel links retain existing access and other direct messages stay isolated', async t => {
+  const permalink = link.replace('C0CTZT7MAHZ', 'DSELF');
+  const f = linked(t, permalink, 'U0CV2PP6HCG', 'DSELF');
+  f.config.dmCwd = f.cwd;
+  f.client.info = async () => { throw new Error('unnecessary lookup'); };
+  assert.equal(record(await f.read({ permalink })).channel, 'DSELF');
+  const other = linked(t, permalink);
+  await assert.rejects(other.read({ permalink }), /verification failed/);
+  assert.equal(other.calls.length, 0);
 });
