@@ -320,3 +320,42 @@ test('same-channel links retain existing access and other direct messages stay i
   await assert.rejects(other.read({ permalink }), /verification failed/);
   assert.equal(other.calls.length, 0);
 });
+
+test('research admin publication is explicit, top-level and replay-safe across auto-bind restarts', async t => {
+  const f = linked(t, link, 'U0CV2PP6HCG', 'CPROJECT');
+  const command = (args: object) => f.command({ session: 'management', ...args });
+  const post = { action: 'post-message', destination: 'admin', text: 'summary', id: 'admin-post' };
+  await assert.rejects(command(post), /disabled/);
+  f.config.agentControl = ['publish'];
+  const admin = 'C0CV2SE6TTJ';
+  assert.equal(record(await command({ action: 'context' })).adminChannel, admin);
+  await assert.rejects(command({ ...post, channel: 'COTHER' }), /bound channel/);
+  await assert.rejects(command({ action: 'thread-replies', destination: 'admin' }), /publication/);
+  const result = await command(post);
+  assert.equal(record(result).status, 'completed');
+  assert.deepEqual(await command(post), result);
+  assert.deepEqual(await command({ action: 'operation', id: post.id }), result);
+  await assert.rejects(command({ ...post, destination: 'channel' }), /different arguments/);
+  assert.equal(f.calls.length, 1);
+  assert.equal(record(f.calls[0]?.args).channel, admin);
+  assert.equal(record(f.calls[0]?.args).thread_ts, undefined);
+  await command({ action: 'upload-file', destination: 'admin', id: 'report', path: f.report });
+  assert.equal(record(f.calls.at(-1)?.args).channel_id, admin);
+  assert.equal(record(f.calls.at(-1)?.args).thread_ts, undefined);
+  await command({ ...post, destination: 'channel', id: 'normal' });
+  assert.equal(record(f.calls.at(-1)?.args).channel, 'CPROJECT');
+});
+
+test('admin publication rejects other workspaces and unverified channels', async t => {
+  const post = { action: 'post-message', destination: 'admin', text: 'summary', id: 'admin-post' };
+  await assert.rejects(fixture(t).command(post), /research publication/);
+  const f = linked(t, link, 'U0CV2PP6HCG', 'CPROJECT');
+  f.config.agentControl = ['publish'];
+  const info = f.client.info!;
+  for (const change of [{ is_shared: true }, { is_archived: true }, { is_member: false }, { context_team_id: 'TOTHER' }, { id: 'COTHER' }]) {
+    f.client.info = async id => ({ ok: true, channel: { ...record(record(await info(id)).channel), ...change } });
+    const result = await f.command({ ...post, session: 'management', id: Object.keys(change)[0] });
+    assert.equal(record(result).status, 'failed');
+  }
+  assert.equal(f.calls.length, 0);
+});
