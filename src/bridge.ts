@@ -14,6 +14,7 @@ export class ThreadCommandError extends Error {}
 
 export class Bridge {
   readonly interactions: Interactions;
+  addReceipt?: (args: { channel: string; timestamp: string; name: 'eyes' }) => Promise<unknown>;
   interfaceHint?: (session: string) => string;
   scheduledEvents?: {
     notification(method: string, params: Record<string, unknown>): Promise<boolean>;
@@ -211,8 +212,20 @@ export class Bridge {
       if (count === Bridge.botStreakLimit) console.warn(`Ignoring further bot messages in ${key} until a human mentions the agent`);
       this.botMessages.add(id);
     } else if (added) this.botStreak.delete(key);
-    if (added) this.drain();
+    if (added) {
+      if (!agentDispatch && this.addReceipt) void this.acknowledge(channel, event.ts);
+      this.drain();
+    }
     return added;
+  }
+  private async acknowledge(channel: string, timestamp: string): Promise<void> {
+    try {
+      await this.addReceipt?.({ channel, timestamp, name: 'eyes' });
+    } catch (error) {
+      const code = record(record(error).data).error;
+      if (code === 'already_reacted') return;
+      console.warn(code === 'missing_scope' ? 'Slack receipts require reactions:write' : 'Could not add Slack receipt');
+    }
   }
   static readonly approveReactions = new Set(['white_check_mark', 'heavy_check_mark', 'ballot_box_with_check', '+1', 'thumbsup', 'ok']);
   static readonly declineReactions = new Set(['x', 'no_entry_sign', 'no_entry', '-1', 'thumbsdown']);

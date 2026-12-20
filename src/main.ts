@@ -79,6 +79,7 @@ async function main(): Promise<void> {
   }, async (binding, status) => {
     await app.client.assistant.threads.setStatus({ channel_id: binding.channel, thread_ts: binding.root, status });
   }, files => attachments.prepare(files), triageAgent);
+  bridge.addReceipt = args => app.client.reactions.add(args);
   const onboarding = new Onboarding(config, store, async (channel, message) => {
     await app.client.chat.postMessage({ channel, text: message.text, blocks: message.blocks,
       unfurl_links: false, unfurl_media: false, parse: 'none' });
