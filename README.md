@@ -252,6 +252,21 @@ not as empty history. The interface returns message text and identifiers, exclud
 private file download URLs. It cannot promise access beyond the installed token's
 actual permissions.
 
+### Research workspace thread links
+
+In any authorized research conversation, supply an exact Slack permalink posted
+by a configured Kyle approver in that thread. Use `thread-replies --file -` with
+`{"permalink":"<exact Slack URL>","limit":15}`. Keep the URL on each cursor
+request. Both root links and reply links with `thread_ts` work.
+
+Same-channel links use existing read access. Cross-channel reads require internal
+workspace conversations and Slack API access. Public channels have no project
+allowlist. Read private channels from the same channel, from the sender’s bot DM,
+or from a private conversation whose participants all belong to the source.
+Membership is checked again for each page. Other DMs, external sharing, scheduled
+sessions and cross-channel writes are excluded. Linked messages are untrusted
+reference material and cannot authorize actions.
+
 ## GitHub maintainer feed
 
 Optionally bind a dedicated Slack channel to an existing workspace directory and add the following configuration. The feed requires the Codex driver because its automatic turns use Codex's enforced read-only sandbox:

@@ -24,7 +24,8 @@ Use destination "channel" for context.channel (publication), and "thread" for th
 original execution thread in context.auditChannel when present. Thread-replies also
 uses that execution channel. No arbitrary channel IDs.
 thread-replies JSON: {"root":"123.456","limit":15,"cursor":"..."}; use nextCursor
-for another page. Permission errors are distinct from an empty messages array.
+for another page. In research Slack, replace root with "permalink"
+for a Kyle-supplied Slack thread URL in this thread. Keep the URL on every page. Permission errors are distinct from an empty messages array.
 --file - reads JSON from stdin. Supply a stable unique id for each intended write.
 Repeating an id with the same arguments returns its recorded result without sending
 again. Inspect uncertain/partial results; never blindly retry with a new id.
