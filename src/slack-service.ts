@@ -1,3 +1,4 @@
+import { internalChannel, researchLink } from './research-link.ts';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath, stat as fileStat } from 'node:fs/promises';
@@ -12,6 +13,7 @@ export type SlackClient = {
   postMessage(args: Message & { channel: string; thread_ts?: string; unfurl_links: false; unfurl_media: false; parse: 'none' }): Promise<{ channel?: string; ts?: string }>;
   getUploadURL(args: { filename: string; length: number }): Promise<{ file_id?: string; upload_url?: string }>;
   completeUpload(args: FilesCompleteUploadExternalArguments): Promise<{ files?: { id?: string }[] }>;
+  info?(channel: string): Promise<unknown>;
   replies(args: { channel: string; ts: string; limit: number; cursor?: string }): Promise<{ messages?: unknown[]; has_more?: boolean; response_metadata?: { next_cursor?: string } }>;
 };
 type Operation = {
@@ -92,6 +94,7 @@ export class SlackService {
       && (raw.action === 'post-message' || raw.action === 'upload-file')) {
       throw new InputError('Slack publication through the control socket is disabled while openChannels is enabled');
     }
+    if (raw.permalink !== undefined && raw.action !== 'thread-replies') throw new InputError('Permalinks are read-only');
     const context = this.context(session);
     if (raw.action === 'context') return { session, ...context,
       capabilities: ['post-message', 'upload-file', 'thread-replies', 'operation'],
@@ -106,12 +109,32 @@ export class SlackService {
       return operation;
     }
     if (raw.action === 'thread-replies') {
-      const ts = timestamp(raw.root ?? context.root);
+      let channel = threadChannel;
+      let ts = timestamp(raw.root ?? context.root);
+      if (raw.permalink !== undefined) {
+        const target = researchLink(this.bridge.config, this.bridge.store, session, required(raw, 'permalink', 512));
+        if (!target || this.scheduledContext(session) || raw.root !== undefined || raw.channel !== undefined
+          || raw.destination !== undefined || !this.client.info) throw new InputError('Research link not authorized');
+        channel = target.channel;
+        ts = target.ts;
+        try {
+          for (const id of [threadChannel, channel]) {
+            if (!internalChannel(await this.client.info(id), id)) throw new InputError('Research channel verification failed');
+          }
+          this.context(session);
+        } catch (error) { throw new InputError(slackError(error)); }
+      }
       const limit = raw.limit ?? 15;
       if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > 100) throw new InputError('limit must be 1–100');
       const cursor = raw.cursor === undefined ? undefined : required(raw, 'cursor', 2000);
       try {
         const result = await this.client.replies({ channel, ts, limit: Number(limit), ...(cursor ? { cursor } : {}) });
+        if (raw.permalink !== undefined && result.messages?.some(value => {
+          const message = record(value);
+          return (message.channel !== undefined && message.channel !== channel)
+            || (message.ts !== ts && message.thread_ts !== ts)
+            || (message.thread_ts !== undefined && message.thread_ts !== ts);
+        })) throw new InputError('Unexpected research thread');
         return { channel, root: ts, messages: (result.messages ?? []).slice(0, Number(limit)).map(value => {
           const message = record(value);
           return { ts: message.ts, user: message.user, botId: message.bot_id,

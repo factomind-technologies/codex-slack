@@ -187,6 +187,18 @@ export class Store {
     this.db.prepare('INSERT INTO bindings(key,channel,root,cwd,thread) VALUES(?,?,?,?,?)')
       .run(binding.key, binding.channel, binding.root, binding.cwd, binding.thread);
   }
+  /** Only literal links in original Slack messages, never reaction quotes or synthetic handoffs. */
+  receivedLink(key: string, user: string, link: string): boolean {
+    const prefix = key.split(':').slice(0, 2).join(':') + ':';
+    const rows = this.db.prepare("SELECT id,text FROM inbox WHERE key=? AND user=? AND agentDispatch='{}' AND instr(text,?)>0");
+    for (const row of rows.iterate(key, user, link)) {
+      const id = String(row.id);
+      if (!id.startsWith(prefix) || !/^\d{10}\.\d{6}$/.test(id.slice(prefix.length))) continue;
+      const tokens = String(row.text).match(/<[^>]*>|[^\s<>]+/g) ?? [];
+      if (tokens.some(token => token === link || token === '<' + link + '>' || token.startsWith('<' + link + '|'))) return true;
+    }
+    return false;
+  }
   owner(key: string): string | undefined {
     return this.db.prepare('SELECT user FROM inbox WHERE key=? ORDER BY rowid LIMIT 1').get(key)?.user as string | undefined;
   }

@@ -195,3 +195,80 @@ test('scheduled uploads and operation inspection use the pinned publication or a
   delete f.config.channels.C999;
   await assert.rejects(command({ action: 'context' }), /binding is disabled/);
 });
+
+const link = 'https://kylesagenthome.slack.com/archives/C0CTZT7MAHZ/p1797759326389389';
+function linked(t: TestContext, text = '<' + link + '|' + link + '>', sender = 'U0CV2PP6HCG') {
+  const f = fixture(t);
+  const team = 'T0CUN9U5L0Y', channel = 'C0CV2SE6TTJ', root = '1797760823.471149';
+  const key = [team, channel, root].join(':');
+  const user = 'U0CV2PP6HCG';
+  Object.assign(f.config, { teamId: team, allowedUserIds: [user], approverUserIds: [user], openChannels: true });
+  f.config.channels[channel] = { cwd: f.cwd };
+  const binding = { key, channel, root, cwd: f.cwd, thread: null, unsupported: false };
+  f.store.ingest({ ...binding, id: key, user, text: 'start' });
+  f.store.ingest({ ...binding, id: team + ':' + channel + ':1797760824.471149', user: sender, text });
+  f.store.bind(key, 'management');
+  f.client.info = async id => ({ ok: true, channel: { id, context_team_id: team, name: 'r-hl-alo-replication',
+    is_channel: true, is_member: true, is_private: false, is_archived: false, is_shared: false,
+    is_ext_shared: false, is_org_shared: false, is_pending_ext_shared: false } });
+  const read = (options = {}) => f.command({ session: 'management', action: 'thread-replies', permalink: link, ...options });
+  return { ...f, read };
+}
+
+test('a literal owner permalink reads a bounded project page without moving the management binding', async t => {
+  const f = linked(t);
+  const page = record(await f.read({ limit: 3, cursor: 'next' }));
+  assert.equal(page.root, '1797759326.389389');
+  assert.deepEqual(f.calls, [{ method: 'replies', args: { channel: 'C0CTZT7MAHZ', ts: page.root, limit: 3, cursor: 'next' } }]);
+  assert.equal(f.service.context('management').channel, 'C0CV2SE6TTJ');
+  f.config.agentControl = ['publish'];
+  await assert.rejects(f.read({ action: 'post-message' }), /read-only/);
+  for (const invalid of [{ root: '1.2' }, { channel: 'C0CTZT7MAHZ' }, { permalink: link + '1' },
+    { permalink: link.replace('kylesagenthome', 'other') }, { permalink: link.replace('C0CTZT7MAHZ', 'C999') }])
+    await assert.rejects(f.read(invalid));
+  assert.equal(f.calls.length, 1);
+});
+
+test('reject display labels, member links, and missing approval without fetching', async t => {
+  for (const f of [linked(t, '<https://example.org|' + link + '>'), linked(t, link, 'UOTHER'), linked(t, 'unrelated')]) {
+    await assert.rejects(f.read(), /not authorized/);
+    assert.equal(f.calls.length, 0);
+  }
+  const f = linked(t);
+  f.config.approverUserIds = ['UOTHER'];
+  await assert.rejects(f.read(), /not authorized/);
+});
+
+test('verify both channels on each page, surface scope errors, and reject unrelated replies', async t => {
+  const f = linked(t);
+  const info = f.client.info!;
+  for (const change of [{ is_shared: true }, { context_team_id: 'TOTHER' }, { is_archived: true },
+    { is_ext_shared: undefined }, { is_member: false }, { is_private: true }, { name: 'other' }]) {
+    f.client.info = async id => ({ ok: true, channel: { ...record(record(await info(id)).channel), ...change } });
+    await assert.rejects(f.read({ cursor: 'page2' }), /verification failed/);
+  }
+  assert.equal(f.calls.length, 0);
+  f.client.info = info;
+  f.client.replies = async () => ({ messages: [{ ts: '3.4', thread_ts: '1.2' }] });
+  await assert.rejects(f.read(), /Unexpected research thread/);
+  f.client.replies = async () => { throw { data: { error: 'missing_scope' } }; };
+  await assert.rejects(f.read(), /missing_scope/);
+});
+
+test('reply links use the supplied parent and cannot be reused in a different management thread', async t => {
+  const permalink = link + '?thread_ts=1797759300.123456&amp;cid=C0CTZT7MAHZ';
+  const f = linked(t, '<' + permalink + '>');
+  const root = '1797759300.123456';
+  f.client.replies = async () => ({ messages: [{ ts: root, text: 'root' },
+    { ts: '1797759326.389389', thread_ts: root, text: 'reply', files: [{ url_private: 'hidden' }] }] });
+  const page = record(await f.read({ permalink }));
+  assert.equal(page.root, root);
+  assert.equal(record((page.messages as unknown[])[1]).text, 'reply');
+  assert.ok(!JSON.stringify(page).includes('hidden'));
+  const channel = 'C0CV2SE6TTJ';
+  const key = 'T0CUN9U5L0Y:' + channel + ':1797760823.471150';
+  f.store.ingest({ key, id: key, channel, root: '1797760823.471150', cwd: f.cwd, thread: null,
+    user: 'U0CV2PP6HCG', text: 'another request', unsupported: false });
+  f.store.bind(key, 'other');
+  await assert.rejects(f.read({ session: 'other', permalink }), /not authorized/);
+});
