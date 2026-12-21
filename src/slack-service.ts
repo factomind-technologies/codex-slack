@@ -21,6 +21,8 @@ type Operation = {
   id: string; action: string; channel: string; threadTs?: string; status: 'running' | 'completed' | 'failed' | 'uncertain';
   stage: string; ts?: string; fileId?: string; uploaded?: boolean; shared?: boolean; sha256?: string; error?: string;
 };
+const researchTeam = 'T0CUN9U5L0Y';
+const adminChannel = 'C0CV2SE6TTJ'; // #hermes-admin-ops
 class InputError extends Error {}
 function required(raw: Record<string, unknown>, name: string, limit = 200): string {
   const value = raw[name];
@@ -78,6 +80,18 @@ export class SlackService {
     catch { throw new InputError('Slack session directory is unavailable or outside the configured root'); }
     return context;
   }
+  // Auto-bound channels may not be in memory after a restart. Verify the fixed target directly.
+  private async verifyAdmin(session: string): Promise<void> {
+    if (!this.client.info) throw new InputError('Admin channel lookup unavailable');
+    const result = record(await this.client.info(adminChannel));
+    const info = record(result.channel);
+    if (result.ok !== true || info.id !== adminChannel || info.context_team_id !== researchTeam
+      || info.is_member !== true || info.is_channel !== true || info.is_archived !== false
+      || info.is_shared !== false || info.is_ext_shared !== false || info.is_org_shared === true
+      || info.is_pending_ext_shared === true || this.context(session).team !== researchTeam) {
+      throw new InputError('Could not verify internal research admin channel');
+    }
+  }
   private inspect(session: string, id: string): Operation {
     const row = this.bridge.store.slackOperation(session, id);
     if (!row) throw new InputError('Unknown Slack operation ID');
@@ -90,23 +104,30 @@ export class SlackService {
     const session = required(raw, 'session');
     // The socket cannot tell an operator shell from an agent steered by a channel member (same uid,
     // forgeable session IDs), so openChannels refuses every publishing action daemon-side unless the
-    // operator opted in with agentControl: ["publish"] (still limited to the session's own channel/thread).
-    if (this.bridge.config.openChannels && !this.bridge.config.agentControl?.includes('publish')
+    // operator opted in with agentControl: ["publish"].
+    const publishEnabled = !this.bridge.config.openChannels || this.bridge.config.agentControl?.includes('publish');
+    if (!publishEnabled
       && (raw.action === 'post-message' || raw.action === 'upload-file')) {
       throw new InputError('Slack publication through the control socket is disabled while openChannels is enabled');
     }
     if (raw.permalink !== undefined && raw.action !== 'thread-replies') throw new InputError('Permalinks are read-only');
     const context = this.context(session);
     if (raw.action === 'context') return { session, ...context,
+      ...(context.team === researchTeam && publishEnabled ? { adminChannel } : {}),
       capabilities: ['post-message', 'upload-file', 'thread-replies', 'operation'],
       uploadRoots: this.bridge.config.slackUploadRoots ?? [], uploadTypes: ['.md'], maxUploadBytes: 25 * 1024 * 1024,
       note: 'Slack API scopes and token type may limit uploads or history; API errors are reported explicitly.' };
     const threadChannel = context.auditChannel ?? context.channel;
-    const channel = raw.destination === 'thread' || raw.action === 'thread-replies' ? threadChannel : context.channel;
+    const admin = raw.destination === 'admin';
+    if (admin && (context.team !== researchTeam || (raw.action !== 'post-message' && raw.action !== 'upload-file'))) {
+      throw new InputError('Admin destination is only available for research publication');
+    }
+    const channel = admin ? adminChannel : raw.destination === 'thread' || raw.action === 'thread-replies' ? threadChannel : context.channel;
     if (raw.channel !== undefined && raw.channel !== channel) throw new InputError('Destination must be the session’s bound channel for this action');
     if (raw.action === 'operation') {
       const operation = this.inspect(session, required(raw, 'id'));
-      if (operation.channel !== (operation.threadTs ? threadChannel : context.channel)) throw new InputError('Operation destination no longer matches this binding');
+      const adminPost = !operation.threadTs && context.team === researchTeam && operation.channel === adminChannel;
+      if (!adminPost && operation.channel !== (operation.threadTs ? threadChannel : context.channel)) throw new InputError('Operation destination no longer matches this binding');
       return operation;
     }
     if (raw.action === 'thread-replies') {
@@ -144,7 +165,7 @@ export class SlackService {
       } catch (error) { throw new InputError(slackError(error)); }
     }
     if (raw.action !== 'post-message' && raw.action !== 'upload-file') throw new InputError('Unknown Slack action');
-    if (raw.destination !== 'channel' && raw.destination !== 'thread') throw new InputError('destination must be channel or thread');
+    if (!admin && raw.destination !== 'channel' && raw.destination !== 'thread') throw new InputError('destination must be channel, thread or an available admin route');
     const threadTs = raw.destination === 'thread' ? timestamp(context.root) : undefined;
     const id = required(raw, 'id', 128);
     const text = raw.action === 'post-message' ? required(raw, 'text', 12_000) : undefined;
@@ -161,6 +182,7 @@ export class SlackService {
     const save = (stage: string) => { operation.stage = stage; store.saveSlackOperation(session, id, JSON.stringify(operation)); };
     let attempted = false;
     try {
+      if (admin) await this.verifyAdmin(session);
       if (text !== undefined) {
         save('posting'); attempted = true;
         const result = await this.client.postMessage({ ...textMessage(text), channel,
@@ -180,7 +202,8 @@ export class SlackService {
         await this.upload(result.upload_url, report.bytes);
         operation.uploaded = true;
         save('completing-upload');
-        this.context(session);
+        if (admin) await this.verifyAdmin(session);
+        else this.context(session);
         const complete = await this.client.completeUpload({ files: [{ id: result.file_id, title: report.name }], channel_id: channel,
           ...(threadTs ? { thread_ts: threadTs } : {}) });
         if (!complete.files?.some(file => file.id === result.file_id)) throw new Error('Upload completion not confirmed');
