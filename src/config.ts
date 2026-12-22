@@ -23,6 +23,7 @@ export type Config = {
   stateDir: string;
   agent: AgentConfig;
   scheduledBrowserUse: boolean;
+  independentScheduleRoots?: string[];
   slackUploadRoots?: string[];
   scheduledSandbox?: SandboxMode;
   scheduledApprovalPolicy?: ApprovalPolicy;
@@ -69,6 +70,12 @@ export function parseConfig(value: unknown): Config {
     allowedDirectory(root, resolved);
     channels[id] = { cwd: resolved };
   }
+  const independent = raw.independentScheduleRoots;
+  if (independent !== undefined && (!Array.isArray(independent)
+    || independent.some(dir => typeof dir !== 'string' || !dir.trim()))) {
+    throw new Error('independentScheduleRoots must be an array of existing directories');
+  }
+  const independentScheduleRoots = independent?.map(dir => allowedDirectory(root, expandPath(dir)));
   let slackUploadRoots: string[] | undefined;
   if (raw.slackUploadRoots !== undefined) {
     if (!Array.isArray(raw.slackUploadRoots) || raw.slackUploadRoots.some(root => typeof root !== 'string' || !root.trim())) throw new Error('slackUploadRoots must be an array of existing directories');
@@ -177,6 +184,7 @@ export function parseConfig(value: unknown): Config {
       ...(agentRaw.model === undefined ? {} : { model: (agentRaw.model as string).trim() }),
       ...(agentRaw.modelReasoningEffort === undefined ? {} : { modelReasoningEffort: (agentRaw.modelReasoningEffort as string).trim() }) },
     scheduledBrowserUse: raw.scheduledBrowserUse as boolean ?? true,
+    ...(independentScheduleRoots ? { independentScheduleRoots } : {}),
     ...(slackUploadRoots ? { slackUploadRoots } : {}),
     scheduledSandbox: raw.scheduledSandbox as SandboxMode ?? 'workspace-write',
     scheduledApprovalPolicy: raw.scheduledApprovalPolicy as ApprovalPolicy ?? 'on-request',

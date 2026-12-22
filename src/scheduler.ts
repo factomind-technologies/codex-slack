@@ -354,11 +354,17 @@ export class Scheduler {
     return this.db.active().filter(run => run.status !== 'uncertain'
       || this.bridge.agent.active.has(run.thread ?? this.runJob(run)?.thread ?? ''));
   }
+  private conflicts(left: string, right: string): boolean {
+    if (!overlaps(left, right)) return false;
+    // Only an administrator-configured project boundary can split nested work.
+    return !this.bridge.config.independentScheduleRoots?.some(root =>
+      within(root, left) !== within(root, right));
+  }
   private busy(job: Job): boolean {
-    if (this.blockingRuns().some(run => run.jobId === job.id || overlaps(run.cwd, job.cwd))) return true;
+    if (this.blockingRuns().some(run => run.jobId === job.id || this.conflicts(run.cwd, job.cwd))) return true;
     return [...this.bridge.agent.active.keys()].some(thread => {
       const binding = this.bridge.store.byThread(thread);
-      return binding && overlaps(binding.cwd, job.cwd);
+      return binding && this.conflicts(binding.cwd, job.cwd);
     });
   }
   async tick(): Promise<void> {

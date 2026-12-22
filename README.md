@@ -657,3 +657,12 @@ npm run build
 Tests use a fake JSON-RPC subprocess and fake Slack delivery; no Slack credentials or paid model calls are needed. For protocol updates, inspect the installed CLI's authoritative types with `codex app-server generate-ts --out /tmp/codex-protocol`. Keep bridge state separate from Codex implementation details.
 
 MIT licensed. Independent project; not affiliated with OpenAI or Slack.
+
+### Independent scheduled directories
+
+By default, work in a parent directory blocks schedules in its descendants and vice versa.
+For independent projects, set `"independentScheduleRoots": ["~/team/reports"]` in the daemon configuration.
+The directory must exist under the configured root. Work outside that subtree can run concurrently
+with work inside it. The scheduler still serializes overlapping paths within each project and
+prevents duplicate runs of one job. This setting controls scheduling only. It does not restrict
+file access or coordinate writes to shared resources. Use it only where concurrent work is safe.
