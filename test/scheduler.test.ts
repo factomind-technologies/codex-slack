@@ -12,7 +12,7 @@ import { Bridge } from '../src/bridge.ts';
 import { Scheduler, nextOccurrence } from '../src/scheduler.ts';
 import { ScheduleStore } from '../src/schedule-store.ts';
 import { listenControl, controlRequest } from '../src/control.ts';
-import { record } from '../src/config.ts';
+import { parseConfig, record } from '../src/config.ts';
 import type { Message } from '../src/messages.ts';
 import type { TestContext } from 'node:test';
 import { checkCondition, type CheckCondition } from '../src/condition.ts';
@@ -245,6 +245,28 @@ test('ambiguous Slack launch before session creation fails without blocking futu
   assert.equal(f.roots.length, 2);
   assert.equal(f.db.history()[0]?.status, 'failed');
   assert.equal(f.db.active().length, 0);
+});
+
+test('independent schedule roots separate ancestor work but preserve conflicts inside', async t => {
+  const f = fixture(t);
+  const sub = path.join(f.dir, 'reports'); mkdirSync(sub);
+  const nested = path.join(sub, 'publish'); mkdirSync(nested);
+  const config = { ...f.config, independentScheduleRoots: [sub] };
+  assert.throws(() => parseConfig({ ...config, independentScheduleRoots: ['/'] }), /inside/);
+  assert.throws(() => parseConfig({ ...config, independentScheduleRoots: true }), /array/);
+  f.bridge.config.independentScheduleRoots = parseConfig(config).independentScheduleRoots;
+  f.bridge.ingest('T123', { user: 'U123', channel: 'C123', ts: '1.1', text: 'hold' });
+  await until(() => f.codex.active.size === 1);
+  const report = f.scheduler.put({ ...f.job, cwd: nested, prompt: 'hold' });
+  await f.scheduler.launch(report);
+  await until(() => f.codex.active.size === 2);
+  const other = f.scheduler.put({ ...f.job, id: 'other', cwd: sub });
+  await assert.rejects(f.scheduler.launch(other), /blocking/);
+  await f.codex.interrupt(f.store.get('T123:C123:1.1')!.thread!);
+  await until(() => f.codex.active.size === 1);
+  const parent = f.scheduler.put({ ...f.job, id: 'parent', prompt: 'hold' });
+  await f.scheduler.launch(parent);
+  await until(() => f.codex.active.size === 2);
 });
 
 test('manual active work blocks scheduled edits in the same and nested folders', async t => {
